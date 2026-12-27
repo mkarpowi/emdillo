@@ -21,6 +21,11 @@ public class TextTest {
         is("$a <b$", "<p><span class=\"tx\">a &lt;b</span></p>"); is("so $$x$$ there", "<p>so <span class=\"tx d\">x</span> there</p>");
         is("$$\na = b\n\n- c\n=\n$$", "<div class=\"tx d\">a = b\n\n- c\n=</div>"); is("$$E=mc^2$$", "<div class=\"tx d\">E=mc^2</div>"); is("text\n$$\nx\n$$\nmore", "<p>text</p><div class=\"tx d\">x</div><p>more</p>");
         is("\\(x_1*y\\) and \\[z^2\\]", "<p><span class=\"tx\">x_1*y</span> and <span class=\"tx d\">z^2</span></p>"); is("\\[\nx\n\\]", "<div class=\"tx d\">x</div>"); is("\\(open", "<p>(open</p>");
+        String dollars = String.join("", Collections.nCopies(30000, "$"));
+        is("cost " + dollars + " and $x$", "<p>cost " + dollars + " and <span class=\"tx\">x</span></p>");
+        String open = String.join("", Collections.nCopies(5000, "\\(x\\[y"));
+        is("open " + open + "\n\n\\(x\\) and \\[a=b\\]", "<p>open " + open.replace("\\", "") + "</p><p><span class=\"tx\">x</span> and <span class=\"tx d\">a=b</span></p>");
+        is("a \\(open \\[x=y\\]", "<p>a (open <span class=\"tx d\">x=y</span></p>");
         is("$$x$$, then words", "<p><span class=\"tx d\">x</span>, then words</p>"); is("> $$\n> x\n> $$", "<blockquote><div class=\"tx d\">x</div></blockquote>");
         has("| a | b |\n|:-:|--:|\n| $x$ | **2** |", "<td class=\"center\"><span class=\"tx\">x</span></td><td class=\"right\"><strong>2</strong></td>");
         has("- [ ] one\n- [x] two", "data-l=\"1\" checked>two</li>"); has("```python\nx<1\n```", "<pre data-lang=\"python\"><code>x&lt;1</code></pre>"); has("> [!NOTE]\n> hi", "<b class=\"at\">Note</b><p>hi</p>");
@@ -36,7 +41,20 @@ public class TextTest {
         Markdown.Page p = Markdown.page("---\nid: C1\ntitle: \"The *law*\" and $x$\nlist:\n  - a\n  - b\n---\n\nText.\n", Markdown.Links.NONE);
         ok("header", p.blocks.size() == 2 && p.blocks.get(0).kind.equals("f") && p.blocks.get(0).end == 6 && p.blocks.get(1).start == 8 && p.blocks.get(0).html.contains("<h1 id=") && p.blocks.get(0).html.contains("<dt>list</dt><dd>a, b</dd>"), p.blocks.get(0).html);
         ok("title", p.title.equals("\"The law\" and x"), p.title); ok("title of a list", Markdown.title("---\ntitle: 'It''s'\n---\n").equals("It's"), Markdown.title("---\ntitle: 'It''s'\n---\n")); ok("title from a heading", Markdown.title("x\n\n# Big *one* #\n").equals("Big *one*"), Markdown.title("x\n\n# Big *one* #\n"));
-        ok("a rule is no header", Markdown.header("---\n\ntext\n---\n".split("\n", -1)) == 0, ""); ok("json", Json.quote("a\"\\\n\u2028<\ud800x\ud83d\ude00").equals("\"a\\\"\\\\\\n\\u2028\\u003c\\ud800x\ud83d\ude00\""), Json.quote("a\"\\\n\u2028<\ud800x\ud83d\ude00"));
+        ok("a rule is no header", !Markdown.page("---\n\ntext\n---\n", Markdown.Links.NONE).blocks.get(0).kind.equals("f"), ""); ok("json", Json.quote("a\"\\\n\u2028<\ud800x\ud83d\ude00").equals("\"a\\\"\\\\\\n\\u2028\\u003c\\ud800x\ud83d\ude00\""), Json.quote("a\"\\\n\u2028<\ud800x\ud83d\ude00"));
+        String header = "\uFEFF ---\rid: 4\r\n...\n";
+        String setext = "~~~\r# hidden\n~~~\r\nTitle\r===";
+        ok("title across mixed endings", Markdown.title(header + setext).equals("Title"), Markdown.title(header + setext));
+        ok("invalid header rewinds to the first heading", Markdown.title("---\n# H\n---\n# Other").equals("H"), "");
+        String limit = "---\ntitle: T\n" + String.join("", Collections.nCopies(197, "#\n"));
+        ok("header closes at line 200", Markdown.title(limit + "---").equals("T"), "");
+        ok("header too long", Markdown.title(limit + "#\n---\n# H").equals("H"), "");
+        p = Markdown.page(header + "\nHi\r\n\rBye", Markdown.Links.NONE);
+        ok("mixed header keeps line numbers", p.blocks.size() == 3 && p.blocks.get(1).start == 4 && p.blocks.get(2).start == 6, p.blocks.size());
+
+        String longTitle = "Learn" + String.join("", Collections.nCopies(2000, " ")) + "C#";
+        ok("a long title with a literal hash", Markdown.title("## " + longTitle + " ###   \n").equals(longTitle), "");
+        ok("a title without closing hashes", Markdown.title("# C#\n").equals("C#"), "");
 
         // editing leaves everything else alone
         Doc d = new Doc("one\r\n\r\ntwo\nthree\r\n\r\nfour".getBytes()); ok("edit", d.replace(2, 3, "two\nthree", "two\nTHREE\nmore") && d.text().equals("one\r\n\r\ntwo\nTHREE\r\nmore\r\n\r\nfour"), d.text());
@@ -45,8 +63,22 @@ public class TextTest {
         for (String[] t : new String[][]{{"", "-1", "new\n"}, {"a", "0", "a\n\nnew\n"}, {"a\n", "0", "a\n\nnew\n"}, {"a\n\nb\n", "0", "a\n\nnew\n\nb\n"}, {"a\nb\n", "0", "a\n\nnew\n\nb\n"}, {"a\n\n", "0", "a\n\nnew\n\n"}, {"a\n", "-1", "new\n\na\n"}, {"a\n\n\n", "1", "a\n\nnew\n\n"}}) {
             d = new Doc(t[0].getBytes()); int at = d.insert(Integer.parseInt(t[1]), "new"); ok("insert into " + t[0], d.text().equals(t[2]) && d.source(at, at).equals("new"), d.text() + " at " + at); d.step(true); ok("and back", d.text().equals(t[0]), d.text());
         }
+        String mixed = "a\r\nb\nc\r\nd\r\n";
+        d = new Doc(mixed.getBytes());
+        ok("whole-file edits keep unchanged interior endings", d.replace(0, 4, d.source(0, 4), "A\nb\nc\nD\n") && d.text().equals("A\r\nb\nc\r\nD\r\n"), d.text());
+        d.step(true); ok("restore all endings", d.text().equals(mixed), d.text());
+        for (int line : new int[]{0, 1}) {
+            d = new Doc("a\r\nb\r\n".getBytes());
+            int at = d.insert(line, "one\r\ntwo\rthree");
+            Doc again = new Doc(d.bytes());
+            ok("pasted line endings match after reopening", d.size() == again.size() && d.source(at, at + 2).equals("one\ntwo\nthree") && again.source(at, at + 2).equals(d.source(at, at + 2)), d.text());
+            d.step(true); ok("undo paste", d.text().equals("a\r\nb\r\n"), d.text());
+            d.step(false); ok("redo paste", d.text().equals(again.text()), d.text());
+        }
         d = new Doc("- [ ] a\n1. [x] b\n> - [ ] c\n[ ] no".getBytes()); ok("ticks", d.tick(0) && d.tick(1) && d.tick(2) && !d.tick(3) && d.text().equals("- [x] a\n1. [ ] b\n> - [x] c\n[ ] no"), d.text());
         byte[] bom = "\uFEFF# T\n".getBytes(StandardCharsets.UTF_8); ok("byte order mark", Arrays.equals(new Doc(bom).bytes(), bom) && new Doc(bom).text().equals("# T\n"), ""); ok("other encodings are read only", new Doc(new byte[]{'z', (byte) 0xB3, 'o'}).foreign && new Doc(new byte[]{'z', (byte) 0xB3, 'o'}).text().equals("zło"), "");
+
+        history();
 
         // any edit anywhere: the rest of the file stays, undo brings it all back, and the page is the same as when read afresh
         Random r = new Random(7); String[] bits = {"a\n", "\n", "\r\n", "# h\n", "- x\n", "$$\n", "```\n", "> q\r\n", "z", "| a |\n", "1. k\r\n", "\r"};
@@ -76,5 +108,33 @@ public class TextTest {
         }
         if (files > 0) { System.out.println(files + " real files, " + math + " formulas, " + untitled + " without a title; " + time / files / 1000 + " µs a file, slowest " + slow / 1000000 + " ms"); Files.write(Paths.get("formulas.txt"), new LinkedHashSet<>(tex)); }
         System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0);
+    }
+
+    static void history() {
+        String half = String.join("", Collections.nCopies(5000, "a"));
+        String[] versions = {half + half, half + "😅" + half, half + "😉" + half, "x" + half + "😉" + half, half, half + "!"};
+        Doc d = new Doc((versions[0] + "\r\nend").getBytes(StandardCharsets.UTF_8));
+        for (int i = 1; i < versions.length; i++) ok("edit long line", d.replace(0, 0, versions[i-1], versions[i]), i);
+        for (int i = versions.length - 2; i >= 0; i--) ok("undo long line", d.step(true) == 0 && d.text().equals(versions[i] + "\r\nend"), i);
+        for (int i = 1; i < versions.length; i++) ok("redo long line", d.step(false) == 0 && d.text().equals(versions[i] + "\r\nend"), i);
+
+        String paragraph = half + half + half;
+        d = new Doc(paragraph.getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < 320; i++) ok("small change to long line", d.put(0, 0, d.text(), paragraph + i), i);
+        for (int i = 0; i < 320; i++) ok("small changes fit in history", d.step(true) == 0, i);
+        ok("original long line", d.text().equals(paragraph), d.text().length());
+
+        d = new Doc(new byte[0]);
+        char[] chars = new char[256 * 1024];
+        for (int i = 0; i < 20; i++) {
+            Arrays.fill(chars, (char) ('a' + i));
+            ok("large replacement", d.put(0, 0, d.text(), new String(chars)), i);
+        }
+        int kept = 0;
+        while (d.step(true) >= 0) kept++;
+        int restored = 'a' + 19 - kept;
+        ok("history drops the oldest bulky changes", kept > 0 && kept < 20 && d.text().charAt(0) == restored, kept);
+        ok("redo then branch", d.step(false) == 0 && d.put(0, 0, d.text(), "new") && !d.can(false), "");
+        ok("undo branch", d.step(true) == 0 && d.text().charAt(0) == restored + 1, kept);
     }
 }

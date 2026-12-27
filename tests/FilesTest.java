@@ -54,6 +54,12 @@ public class FilesTest {
         int r = disk.reads; find(c, "fox"); ok("the next search does not read all again", disk.reads == r, disk.reads - r);
         Random x = new Random(4); int wrong = 0; String[] bits = {"a", "B", " ", "\n", "ł", "İ", "ß", "word", "*", "<b>", "&", "Σ", "𝔘"}; for (int k = 0; k < 60000; k++) { StringBuilder b = new StringBuilder(); for (int i = x.nextInt(60); i >= 0; i--) b.append(bits[x.nextInt(bits.length)]); String t = b.toString(); String[] q = (bits[x.nextInt(bits.length)] + bits[x.nextInt(bits.length)]).toLowerCase(Locale.ROOT).trim().split("\\s+"); if (q[0].isEmpty()) continue; String[] g = Core.cut(t, q); if (g != null && (!t.contains(g[1]) || !g[0].contains("<mark>" + Markdown.escape(g[1]) + "</mark>") || g[0].replaceAll("</?mark>", "").contains("<"))) wrong++; if (g == null && t.toLowerCase(Locale.ROOT).length() == t.length()) for (String w : q) if (!t.toLowerCase(Locale.ROOT).contains(w)) { g = q; break; } if (g == null && t.toLowerCase(Locale.ROOT).length() == t.length()) wrong++; } ok("in 60000 odd texts what is shown is there", wrong == 0, wrong);
         for (int i = 0; i < 130; i++) file("many/n" + i + ".md", "needle " + i); c.folder(notes.toString(), "notes"); s = find(c, "needle"); ok("a hundred are enough", s.split("many/n").length > 100 && s.split("\"many/n").length == 101, s.split("\"many/n").length);
+        file("conflict.md", "old"); c.folder(notes.toString(), "notes"); c.open(id("conflict.md"));
+        c.edit(0, 0, "old", "draft"); file("conflict.md", "external"); said(); c.remove(id("conflict.md")); s = said();
+        ok("deletion preserves both versions of a conflict", s.contains("not deleted") && read("conflict.md").equals("external") && c.source(0, -1).equals("draft"), s);
+        c.open(id("README.md")); said(); c.remove(id("conflict.md")); s = said();
+        ok("also when the draft is closed", s.contains("not deleted") && read("conflict.md").equals("external"), s);
+        c.open(id("conflict.md")); ok("the closed draft is still recoverable", c.source(0, -1).equals("draft"), c.source(0, -1));
         System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0);
     }
 }

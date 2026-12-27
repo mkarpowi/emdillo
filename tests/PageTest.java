@@ -70,11 +70,15 @@ public class PageTest {
                         case "asked": out = String.join(";", asked); asked.clear(); break;
                         case "call":
                             if (own.contains(" " + x[1] + " ")) { if (x[1].equals("night")) { out = "" + night; break; } if (x[1].equals("oops")) System.out.println("OOPS error " + x[2]); if (!x[1].equals("look") && !x[1].equals("ready")) asked.add(String.join(" ", Arrays.copyOfRange(x, 1, x.length))); out = "="; break; }
-                            if (x[1].equals("talk")) { out = "=" + talk.begin(Integer.parseInt(x[2]), Integer.parseInt(x[3])); break; } if (x[1].equals("ask")) { out = "=" + talk.ask(x[2], x[3], x[4], x[5]); break; } if (x[1].equals("hush")) { out = "=" + talk.hush(); break; }
-                            if (x[1].equals("keep")) { out = "=" + talk.keep(); break; } if (x[1].equals("where")) { out = "=" + talk.where(); break; } if (x[1].equals("now")) { out = "=" + talk.text(); break; } if (x[1].equals("models")) { if (mind.in) { core.set("talk.models", FakeMind.NAMES); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.in; break; } if (x[1].equals("email")) { out = "=" + mind.mail; break; } if (x[1].equals("fresh")) { out = "" + talk.fresh(); break; }
+                            if (x[1].equals("talk")) { out = "=" + talk.begin(Integer.parseInt(x[2]), Integer.parseInt(x[3]), Integer.parseInt(x[4])); break; }
+                            if (x[1].equals("ask")) { out = "=" + talk.ask(Integer.parseInt(x[2]), x[3], x[4], x[5], x[6]); break; }
+                            if (x[1].equals("fresh")) { out = "" + talk.fresh(Integer.parseInt(x[2])); break; }
+                            if (x[1].equals("hush")) { out = "=" + talk.hush(); break; }
+                            if (x[1].equals("keep")) { out = "=" + talk.keep(); break; } if (x[1].equals("where")) { out = "=" + talk.where(); break; } if (x[1].equals("now")) { out = "=" + talk.text(); break; } if (x[1].equals("models")) { if (mind.in) { core.set("talk.models", FakeMind.NAMES); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.in; break; } if (x[1].equals("email")) { out = "=" + mind.mail; break; }
                             Method m = null; for (Method q : Core.class.getDeclaredMethods()) if (q.getName().equals(x[1]) && q.getParameterCount() == x.length - 2) m = q;
                             Object[] v = new Object[x.length - 2]; for (int i = 0; i < v.length; i++) { Class<?> t = m.getParameterTypes()[i]; v[i] = t == int.class ? (Object) Integer.parseInt(x[i + 2]) : t == boolean.class ? (Object) Boolean.parseBoolean(x[i + 2]) : x[i + 2]; if (t == boolean.class && !x[i + 2].matches("true|false")) throw new IllegalArgumentException("not a boolean: " + x[i + 2]); }
-                            Object o = m.invoke(core, v); out = o instanceof Boolean ? o.toString() : "=" + (o == null ? "" : o); break;
+                            Object o = m.invoke(core, v);
+                            out = o == null && x[1].equals("source") ? "null" : o instanceof Boolean ? o.toString() : "=" + (o == null ? "" : o); break;
                     }
                 } catch (Exception e) { out = "!!" + (e.getCause() == null ? e : e.getCause()); }
                 Files.write(Paths.get(fifo + ".txt"), out.getBytes("UTF-8")); try (FileOutputStream f = new FileOutputStream(fifo)) { f.write('x'); }

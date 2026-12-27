@@ -1,6 +1,6 @@
 /* The page. Java holds the document (App); here it is shown, and one piece at a time is open for writing. */
 var W=window,D=document,R=D.documentElement,B=D.body,P=$('p'),doc=null,html={},els={},ed=null,writing=false,
- heads=[],list=null,tab='files',kind='',size=21,wide=55,face='serif',theme='auto',resting=0,typing=0,watch=null,lastY=0,hits=[],hit=-1,mathSeen={};
+ heads=[],list=null,tab='files',kind='',size=21,wide=55,face='serif',theme='auto',resting=0,typing=0,watch=null,lastY=0,hits=[],hit=-1,mathSeen={},mathChars=0;
 var PLAN={hand:[[24,50],[21,55],[17,70]],desk:[[30,70],[26,80],[21,80]]},ALL=121;
 function $(i){return D.getElementById(i)}
 function call(){var a=[].slice.call(arguments),f=a.shift(),r=App[f].apply(App,a);return r?JSON.parse(r):null}
@@ -19,6 +19,7 @@ function say(text,acts,stay){
  if(!stay)sayT=W.setTimeout(function(){s.hidden=true},acts?9000:4000)}
 
 // ---- formulas and code are set when they come near the screen
+var MATH_CHARS=1024*1024,DRAWING_CHARS=4*1024*1024;
 function load(src,then,fail){var s=D.createElement('script');s.src=src;s.onload=then;s.onerror=fail;D.head.appendChild(s)}
 function need(what){ // 0 not asked for, 1 on its way, 2 here, 3 not to be had
  if(need[what])return need[what]===2;need[what]=1;
@@ -30,8 +31,10 @@ function need(what){ // 0 not asked for, 1 on its way, 2 here, 3 not to be had
  else load('/highlight.min.js',here,none);
  return false}
 function tex(s,d){
- var k=(d?'d':'i')+s;if(mathSeen[k])return mathSeen[k];
- try{return mathSeen[k]=W.katex.renderToString(s,{displayMode:d,strict:false,trust:false,throwOnError:true,output:'htmlAndMathml',maxExpand:500})}
+ var k=(d?'d:':'i:')+s,h,n;if(mathSeen[k])return mathSeen[k];
+ try{h=W.katex.renderToString(s,{displayMode:d,strict:false,trust:false,throwOnError:true,output:'htmlAndMathml',maxExpand:500});
+  // The live preview can create a new formula on every keystroke. Bound both source and output.
+  n=k.length+h.length;if(n<=MATH_CHARS){if(mathChars+n>MATH_CHARS){mathSeen={};mathChars=0}mathChars+=n;mathSeen[k]=h}return h}
  catch(e){var b=make('span','bad',s);b.title=String(e.message||e);return b.outerHTML||s}}
 function set(e){
  if(e.classList.contains('k'))return;
@@ -45,6 +48,8 @@ function ready(e){each(e.querySelectorAll('.tx,pre[data-lang]'),near);each(e.que
 
 // ---- diagrams: written as text, drawn for the width of the screen, in the letters of the page
 var drawings={},nibs=null,scale1='',again=0;
+function clearPage(){
+ html={};els={};P.innerHTML='';mathSeen={};mathChars=0;drawings={};heads=[];picked=null;flag('marked',false)}
 function space(){return W.innerWidth-(has('dock')?330:0)-44}
 function broad(v){return Math.round(v/(v<600?.68:Math.max(.75,size*.04)))}
 function pen1(){return nibs||(nibs=make('canvas').getContext('2d'))}
@@ -54,8 +59,9 @@ function formula(s,max,px,b){ // a label with formulas in it
  if(!need('math'))return null;var e=make('div','dm'),h='',l=s.split(W.Diagram.sums),r;each(l,function(x,i){h+=i%2?tex(x.replace(/^\$+|\$+$/g,''),false):make('i','',x).innerHTML.replace(/\n/g,'<br>')});
  e.innerHTML=h=b?'<b>'+h+'</b>':h;e.style.cssText='position:absolute;visibility:hidden;width:max-content;max-width:'+max*1.3+'px;font-size:'+px+'px';B.appendChild(e);r={html:h,w:(e.offsetWidth||60)+2,h:e.offsetHeight||22};B.removeChild(e);return r}
 function picture(s,v){ // for a place v wide: {svg, w}, or {no: why not}
- var n=broad(v||space()),k=face+n+'\n'+s;if(drawings[k])return drawings[k];if(++drawings.n>80||!drawings.n)drawings={n:1};
- try{return drawings[k]=W.Diagram(s,{wide:n,size:measured,math:formula,hex:hue})}catch(e){return drawings[k]={no:(e.line&&!e.other?'Line '+e.line+': ':'')+e.message}}}
+ var n=broad(v||space()),k=face+n+'\n'+s,r,len;if(drawings[k])return drawings[k];
+ try{r=W.Diagram(s,{wide:n,size:measured,math:formula,hex:hue})}catch(e){r={no:(e.line&&!e.other?'Line '+e.line+': ':'')+e.message}}
+ len=k.length+(r.svg||r.no).length;if(len<=DRAWING_CHARS){if(!drawings.n||drawings.n>=80||drawings.chars+len>DRAWING_CHARS)drawings={n:0,chars:0};drawings.n++;drawings.chars+=len;drawings[k]=r}return r}
 function hang(e,r){e.className='dg';e.innerHTML=r.svg;e.style.setProperty('--nw',String(r.w))}
 function figure(e){ // the text of it stays in the page, out of sight
  var r=picture(e.textContent),n=e.nextSibling;if(!n||n.className!=='dg'&&n.className!=='why')n=e.parentNode.insertBefore(make('div'),n);
@@ -85,19 +91,23 @@ function charts(){say('A diagram of',['Steps','Messages','States','Ideas','Share
 function piece(k,kd){
  var e=els[k];if(!e){e=els[k]=make('div',kd);e.innerHTML=html[k];ready(e)}return e}
 function draw(r){
- var want=[],i,b,e,at,put=!ed,k,v;if(!r)return;
- for(k in r.html)html[k]=r.html[k];doc=r;heads=r.heads;
+ var want=[],i,b,e,at,put=!ed,k,v,j=0,liveHtml={},visit={};if(!r)return;
+ // Core sends retained blocks by key, including those hidden by an editor or Talk.
+ if(r!==doc){for(i=0;i<r.blocks.length;i++){k=r.blocks[i][0];liveHtml[k]=r.html[k]===undefined?html[k]:r.html[k]}html=liveHtml}
+ doc=r;heads=r.heads;
  if(r.math)need('math');if(r.code)need('code');
- v=talk?talk.parts.slice():[];
+ v=talk?talk.parts:[];
  for(i=0;i<r.blocks.length;i++){b=r.blocks[i];
-  while(v.length&&(v[0].z<v[0].a?b[1]>=v[0].a:b[1]>v[0].z))want.push(v.shift().e);
-  if(v.length&&b[2]>=v[0].a&&b[1]<=v[0].z)continue; // its new words are shown instead
+  while(j<v.length&&(v[j].z<v[j].a?b[1]>=v[j].a:b[1]>v[j].z))want.push(v[j++].e);
+  if(j<v.length&&b[2]>=v[j].a&&b[1]<=v[j].z)continue; // its new words are shown instead
   if(ed&&!put&&(ed.fresh?b[1]>ed.after:b[1]>ed.z||b[2]>=ed.a)){want.push(ed.e);put=true}
   if(ed&&!ed.fresh&&b[2]>=ed.a&&b[1]<=ed.z)continue; // its text is open
   e=piece(b[0],b[3]);e.b=b;want.push(e)}
- if(!put)want.push(ed.e);each(v,function(x){want.push(x.e)});
+ if(!put)want.push(ed.e);while(j<v.length)want.push(v[j++].e);
  function off(){e=at.nextSibling;P.removeChild(at);at=e}
- at=P.firstChild;while(at)if(want.indexOf(at)<0)off();else at=at.nextSibling;
+ // One pass over both sets of nodes, even on a long page. Keep the focused editor in place.
+ for(i=0;i<want.length;i++)want[i].visit=visit;
+ at=P.firstChild;while(at)if(at.visit!==visit)off();else at=at.nextSibling;
  at=P.firstChild;
  for(i=0;i<want.length;i++){if(ed&&want[i]===ed.e&&ed.e.parentNode===P)while(at!==ed.e)off(); // it stays, the others go round it: moved, it would lose the keyboard
   if(want[i]===at)at=at.nextSibling;else P.insertBefore(want[i],at)}
@@ -111,32 +121,35 @@ function show(first){ // another document, or the same one read again
  var r,i,b,n,t='';if(first&&ed){r=call('around');if(r&&doc&&r.turn===doc.turn)sync();if(ed.t.value!==ed.old)t=ed.t.value} // typed while it was being opened: for the one before
  r=call('page',!!first);if(!r){home();return}if(!first&&doc&&r.id!==doc.id){show(true);return}
  $('home').hidden=true;P.hidden=$('end').hidden=false;
- if(first){n=talk&&talk.changed&&!talk.open;if(talk)end(false,true);if(n)say('The new text was not kept.',[['Copy it',function(){App.copy(App.now())}]]);else say('');ed=null;flag('open',false);html={};els={};P.innerHTML='';write(false);find(false)}
+ if(first){n=talk&&talk.changed&&!talk.open;if(talk)end(false,true);if(n)say('The new text was not kept.',[['Copy it',function(){App.copy(App.now())}]]);else say('');ed=null;flag('open',false);clearPage();write(false);find(false)}
  draw(r);D.title=r.title||r.name;ends();
  if(first){W.scrollTo(0,0);for(i=0;r.at>0&&i<r.blocks.length;i++){b=r.blocks[i];if(b[2]>=r.at){n=els[b[0]];if(n)n.scrollIntoView();W.scrollBy(0,-64);break}}
   if(goal){var g=$('fi');W.scrollTo(0,0);g.value=goal;goal='';$('find').hidden=false;look();if(!hits.length)find(false)} // found by its words: there they are
   if(tab==='files'&&doc.path)for(i=dir1(doc.path);i;i=dir1(i))if(tree.p[i]===0)delete tree.p[i];reveal=true;if(has('dock')&&tab!=='heads')side();
-  flag('away',false);if(r.restored)ask('Changes that were not saved are back.',[['Discard them',function(){App.reload()}],['Save',save]]);
+  flag('away',false);if(r.restored)ask('Changes that were not saved are back.',[['Discard them',function(){App.reload(doc.turn)}],['Save',save]]);
   if(r.foreign)say('This file is not UTF-8. It can be read here, but not changed.');if(!r.blocks.length&&!r.foreign)write(true);
   if(t.trim())say('The last words you typed came too late for the document before this one.',[['Copy them',function(){App.copy(t)}]],true)}
  mark()}
 function ask(text,acts){ // a question about this document only
- var id=doc&&doc.id;say(text,acts.map(function(a){return[a[0],function(){if(doc&&doc.id===id)a[1]()}]}),true)}
+ var id=doc&&doc.id,turn=doc&&doc.turn;say(text,acts.map(function(a){return[a[0],function(){if(doc&&doc.id===id&&doc.turn===turn)a[1]()}]}),true)}
 function ends(){
  var n=$('end');n.innerHTML='';each([['The one before',doc.prev],['Next',doc.next]],function(x){if(!x[1])return;var b=make('button','',x[0]);b.appendChild(rich('b',x[1][1]));b.addEventListener('click',function(){go(x[1][0])});n.appendChild(b)})}
 function rich(tag,h){var e=make(tag);e.innerHTML=h;if(/class="tx/.test(h)){need('math');ready(e)}return e}
-function go(id){leave();App.open(id);if(!has('dock'))panel(false)}
+function go(id){if(!leave()){goal='';return}App.open(id);if(!has('dock'))panel(false)}
 on2('h-about',function(){var n=$('notices');n.hidden=!n.hidden;if(!n.hidden&&!n.textContent)n.textContent=App.notices()});
 function home(){
- var o=$('old');if(talk)end(false,true);doc=null;ed=null;P.innerHTML='';html={};els={};P.hidden=$('end').hidden=true;$('end').innerHTML='';$('home').hidden=false;flag('open',false);bar();old(o);shelf();if(has('dock'))side()}
+ var o=$('old');if(talk)end(false,true);doc=null;ed=null;clearPage();write(false);find(false);P.hidden=$('end').hidden=true;$('end').innerHTML='';$('home').hidden=false;flag('open',false);bar();old(o);shelf();if(has('dock'))side()}
 function old(o){o.innerHTML='';each(call('recent')||[],function(r){var b=make('button',doc&&r[0]===doc.id?'on':'');b.appendChild(r[2]?rich('span',r[2]):make('span','',r[1]));if(r[2])b.appendChild(make('small','',r[1]));b.addEventListener('click',function(){go(r[0])});o.appendChild(b)});return o.firstChild}
 function shelf(){var b=$('h-in'),n=list&&list.files.length;b.hidden=!n;if(n)b.textContent=list.name}
 
 // ---- writing
-function write(yes){if(talk)return;leave();writing=!!yes&&!!doc&&!doc.foreign;flag('write',writing);$('pen').setAttribute('aria-pressed',writing);if(writing&&!doc.blocks.length)open(-1,-1,'p',0,true)}
+function write(yes){if(talk||!leave())return;writing=!!yes&&!!doc&&!doc.foreign;flag('write',writing);$('pen').setAttribute('aria-pressed',writing);if(writing&&!doc.blocks.length)open(-1,-1,'p',0,true)}
 function lines(s){return s.split('\n').length}
 function open(a,z,kd,at,fresh){ // lines a to z, or a new piece after line a
- var t=D.createElement('textarea'),src=fresh?'':App.source(a,z);
+ var src=fresh?'':App.source(doc.turn,a,z);if(src==null)return;
+ // Resolve the tap or end position from the same source the editor will display.
+ if(typeof at!=='number')at=spot(src,at);else if(at<0)at=src.length;
+ var t=D.createElement('textarea');
  ed={a:a,z:z,after:a,fresh:!!fresh,kind:kd,old:src,t:t,e:make('div','ed '+kd)};
  t.value=src;t.setAttribute('rows','1');if('mctfx'.indexOf(kd)>=0){t.setAttribute('autocapitalize','off');t.setAttribute('autocorrect','off');t.spellcheck=false}
  ed.e.appendChild(t);
@@ -152,13 +165,16 @@ function sync(){ // what is written goes into the document; the piece stays open
  var g=ed,v,r;W.clearTimeout(typing);if(!g||g.bad)return;v=g.t.value;if(v===g.old)return;
  if(g.fresh){if(!v.trim())return;r=call('insert',doc.turn,g.after,v);if(!r.no){g.a=r.line;g.fresh=false}}
  else r=call('edit',doc.turn,g.a,g.z,g.old,v);
- if(r.no){g.bad=true;say(r.no,null,true);return}
+ if(r.no){failedEdit(g,r.no);return}
  if(!v.trim()){g.fresh=true;g.after=g.a-1;g.old=v='';}
  g.old=v;g.z=g.a+lines(v)-1;draw(r)}
-function leave(){ // closes the open piece
- var g=ed;if(!g)return;sync();if(g.bad&&!g.left){g.left=true;return}ed=null;flag('open',false);if(doc)draw(doc)}
+function failedEdit(g,why){ // A second Back, Save or tap must not silently discard unsynced text.
+ g.bad=why;say(why,[['Copy',function(){App.copy(g.t.value)}],['Discard edit',function(){if(ed===g){ed=null;flag('open',false);draw(doc)}}]],true)}
+function leave(){ // closes the open piece only if the document has accepted its words
+ var g=ed;if(!g)return true;if(g.bad)failedEdit(g,g.bad);else sync();if(g.bad)return false;
+ ed=null;flag('open',false);if(doc)draw(doc);return true}
 function find1(a){for(var i=0;i<doc.blocks.length;i++)if(doc.blocks[i][2]>=a)return i;return -1}
-function startAt(line,at){var i=find1(line),b=doc.blocks[i];if(b)open(b[1],b[2],b[3],at<0?App.source(b[1],b[2]).length:at)}
+function startAt(line,at){var i=find1(line),b=doc.blocks[i];if(b)open(b[1],b[2],b[3],at)}
 var held=false;
 function enter(){ // Enter: a new paragraph; in a list, the next item. Elsewhere, and with Shift, a new line
  var g=ed,t=g.t,v=t.value,s=t.selectionStart,a=v.slice(0,s),z=v.slice(t.selectionEnd),l,m,r;
@@ -166,14 +182,14 @@ function enter(){ // Enter: a new paragraph; in a list, the next item. Elsewhere
   l=a.slice(a.lastIndexOf('\n')+1);if(/^\s*([-*+]|\d+[.)])\s+\S/.test(l)||/^\s*([-*+]|\d+[.)])\s+$/.test(l)&&/\n/.test(a)||/^\s*(```|\$\$|\||>)/.test(a)){if(!/^\s*([-*+]|\d+[.)])\s/.test(l))return false}
   else{
    a=a.replace(/\s+$/,'');z=z.replace(/^\s+/,'');if(!a&&!z)return true;
-   if(!a){r=g.fresh?g.after:g.a-1;t.value=z;sync();leave();open(r,r,'p',0,true);return true}
+   if(!a){r=g.fresh?g.after:g.a-1;t.value=z;if(!leave()){t.value=v;return true}open(r,r,'p',0,true);return true}
    t.value=a;sync();if(g.bad){t.value=v;return true}r=g.z;ed=null;
-   if(z){a=call('insert',doc.turn,r,z);if(a.no){ed=g;g.bad=true;t.value=v;say(a.no,null,true);return true}flag('open',false);draw(a);startAt(a.line,0)}else open(r,r,'p',0,true);
+   if(z){a=call('insert',doc.turn,r,z);if(a.no){ed=g;t.value=v;failedEdit(g,a.no);return true}flag('open',false);draw(a);startAt(a.line,0)}else open(r,r,'p',0,true);
    return true}}
  l=a.slice(a.lastIndexOf('\n')+1);m=/^(\s*(?:>\s*)*)([-*+]|(\d+)([.)]))(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(l);
  if(!m||g.kind==='c'||g.kind==='m')return false;
  if(!m[7].trim()&&!z.split('\n')[0].trim()){ // an empty item ends the list
-  a=a.slice(0,a.length-l.length).replace(/\n$/,'');if(z.trim()){if(a)a+=g.kind==='f'?'\n':'\n\n';t.value=a+z;t.setSelectionRange(a.length,a.length);t.dispatchEvent(new W.Event('input'));return true}t.value=a;sync();if(g.bad||g.fresh)return true;r=g.z;ed=null;open(r,r,'p',0,true);return true}
+  a=a.slice(0,a.length-l.length).replace(/\n$/,'');if(z.trim()){if(a)a+=g.kind==='f'?'\n':'\n\n';t.value=a+z;t.setSelectionRange(a.length,a.length);t.dispatchEvent(new W.Event('input'));return true}t.value=a;sync();if(g.bad){t.value=v;return true}if(g.fresh)return true;r=g.z;ed=null;open(r,r,'p',0,true);return true}
  type('\n'+m[1]+(m[3]?(+m[3]+1)+m[4]:m[2])+m[5]+(m[6]?'[ ] ':''));return true}
 function type(s,back){var t=ed.t,a=t.selectionStart;t.setRangeText(s,a,t.selectionEnd,'end');if(back)t.setSelectionRange(a+s.length-back,a+s.length-back);t.dispatchEvent(new W.Event('input'));}
 function wrap(l,r){var t=ed.t,a=t.selectionStart,z=t.selectionEnd,s=t.value.slice(a,z);
@@ -185,7 +201,7 @@ function lead(m,re){ // puts a mark at the start of the line, or takes it away
 function step(d){ // to the piece above or below
  var g=ed,a,i,b;sync();if(g.bad)return;a=g.fresh?g.after:d<0?g.a:g.z;
  if(d<0){for(i=doc.blocks.length-1;i>=0;i--)if(doc.blocks[i][2]<(g.fresh?a+1:a)&&doc.blocks[i][3]!=='x')break}else for(i=0;i<doc.blocks.length;i++)if(doc.blocks[i][1]>a&&doc.blocks[i][3]!=='x')break;
- b=doc.blocks[i];if(!b&&d<0)return;leave();if(b)open(b[1],b[2],b[3],d<0?App.source(b[1],b[2]).length:0);else if(d>0&&!g.fresh)open(doc.lines,doc.lines,'p',0,true)}
+ b=doc.blocks[i];if(!b&&d<0)return;leave();if(b)open(b[1],b[2],b[3],d<0?-1:0);else if(d>0&&!g.fresh)open(doc.lines,doc.lines,'p',0,true)}
 function keys(ev){
  var t=ed.t,k=ev.key,c=ev.ctrlKey||ev.metaKey,i,b,s,o;held=ev.shiftKey;if(ev.isComposing)return;
  if(k==='Enter'&&!ev.shiftKey){if(c){ev.preventDefault();leave()}else if(enter())ev.preventDefault()}
@@ -195,7 +211,8 @@ function keys(ev){
  else if(k==='Backspace'&&t.selectionEnd===0){
   if(ed.fresh){if(!t.value.trim()){ev.preventDefault();step(-1)}return}
   if(ed.kind!=='p')return;sync();if(ed.fresh){ev.preventDefault();step(-1);return}i=find1(ed.a)-1;b=doc.blocks[i];if(ed.bad||!b||b[3]!=='p'&&b[3]!=='h')return;ev.preventDefault();
-  s=App.source(b[1],b[2]);o=App.source(b[1],ed.z);k=t.value;s=s&&!/\s$/.test(s)&&b[3]==='p'?s+' ':s;i=call('edit',doc.turn,b[1],ed.z,o,s+k);if(i.no){say(i.no);return}
+  s=App.source(doc.turn,b[1],b[2]);if(s==null)return;o=App.source(doc.turn,b[1],ed.z);if(o==null)return;
+  k=t.value;s=s&&!/\s$/.test(s)&&b[3]==='p'?s+' ':s;i=call('edit',doc.turn,b[1],ed.z,o,s+k);if(i.no){say(i.no);return}
   c=b[1];ed=null;draw(i);startAt(c,s.length)}
  else if(k==='Tab'){ev.preventDefault();if(ed.kind==='l'){s=t.value.lastIndexOf('\n',t.selectionStart-1)+1;b=t.selectionStart;if(ev.shiftKey){o=/^ {1,4}/.exec(t.value.slice(s));if(o){t.setRangeText('',s,s+o[0].length);t.setSelectionRange(Math.max(s,b-o[0].length),Math.max(s,b-o[0].length))}}else{t.setRangeText('    ',s,s);t.setSelectionRange(b+4,b+4)}t.dispatchEvent(new W.Event('input'))}else type('    ')}
  else if(c&&k==='b'){ev.preventDefault();wrap('**','**')}else if(c&&k==='i'){ev.preventDefault();wrap('*','*')}}
@@ -220,29 +237,38 @@ P.addEventListener('click',function(ev){
  e=x;while(e&&e!==P&&e.parentNode!==P)e=e.parentNode;
  if(!e||e===P){leave();if(!ed){b=doc.blocks[doc.blocks.length-1];if(!b||ev.clientY>els[b[0]].getBoundingClientRect().bottom)open(doc.lines,doc.lines,'p',0,true)}return}
  if(!e.b)return;m=aim(e,ev.clientX,ev.clientY);h=shut1(e.b[1]);if(h<0)return;b=doc.blocks[find1(h)];
- if(b)open(b[1],b[2],b[3],spot(App.source(b[1],b[2]),m))});
+ if(b)open(b[1],b[2],b[3],m)});
 function link(h){
  var e;if(h.charAt(0)==='#'){try{h=decodeURIComponent(h)}catch(x){}e=D.getElementById('md-'+h.slice(1))||D.getElementById('md-'+h.slice(1).toLowerCase());if(e){e.scrollIntoView();W.scrollBy(0,-64)}else say('That place is not in this file');return}
  if(/^(https?:|mailto:|tel:)/i.test(h)){App.go(h);return}
- leave();if(!App.follow(h))say(doc.path?'That file is not in this folder':'To follow links to other files, open their folder first',doc.path?null:[['Open folder',function(){App.pickFolder()}]])}
+ if(leave()&&!App.follow(h))say(doc.path?'That file is not in this folder':'To follow links to other files, open their folder first',doc.path?null:[['Open folder',function(){App.pickFolder()}]])}
 each($('kit').children,function(b){b.addEventListener('mousedown',function(ev){ev.preventDefault()});b.addEventListener('click',function(){
  var k=b.getAttribute('data-k');if(k==='u'||k==='r'){back(k==='u');return}if(!ed)return;if(k==='a'){begin(chosen());return}
  if(k==='b')wrap('**','**');else if(k==='i')wrap('*','*');else if(k==='c')wrap('`','`');else if(k==='m')wrap('$','$');else if(k==='d')charts();else if(k==='x')leave();
  else if(k==='h'){var m=/^#* /.exec(ed.t.value.slice(ed.t.value.lastIndexOf('\n',ed.t.selectionStart-1)+1)),n=m?m[0].length-1:0;lead(n>2?m[0]:'#######'.slice(0,n+1)+' ',/^#+ /)}
  else if(k==='l')lead('- ',/^\s*[-*+] (\[[ xX]\] )?/);else if(k==='t')lead('- [ ] ',/^\s*[-*+] (\[[ xX]\] )?/)})});
-function back(yes){var r;if(ed)sync();if(ed&&ed.bad)return;ed=null;flag('open',false);r=call('step',doc.turn,yes);if(r.no){draw(doc);say(r.no);return}draw(r);var b=doc.blocks[find1(r.line)],e=b&&els[b[0]];if(e){e=e.getBoundingClientRect();if(e.top<64||e.top>W.innerHeight-80)W.scrollBy(0,e.top-W.innerHeight/3)}}
-function save(){leave();App.save(false)}
-function code(){if(!doc||doc.foreign||talk)return;if(ed&&ed.kind==='s'){leave();return}leave();if(!writing)write(true);if(ed)leave();open(0,doc.lines-1,'s',0)}
+function back(yes){var r;if(!doc)return;if(ed)sync();if(ed&&ed.bad)return;ed=null;flag('open',false);r=call('step',doc.turn,yes);if(r.no){draw(doc);say(r.no);return}draw(r);var b=doc.blocks[find1(r.line)],e=b&&els[b[0]];if(e){e=e.getBoundingClientRect();if(e.top<64||e.top>W.innerHeight-80)W.scrollBy(0,e.top-W.innerHeight/3)}}
+function save(){if(doc&&leave())App.save(doc.turn,false)}
+function code(){if(!doc||doc.foreign||talk)return;if(ed&&ed.kind==='s'){leave();return}if(!leave())return;if(!writing)write(true);if(ed)leave();open(0,doc.lines-1,'s',0)}
 
 // ---- finding
 function find(yes){$('find').hidden=!yes;if(yes){flag('away',false);$('fi').focus();$('fi').select();look()}else{hits=[];hit=-1;paint()}}
 function look(){
  var q=$('fi').value.toLowerCase();hits=[];hit=-1;
  if(q)each(P.children,function(e){ // the words of a piece in one string, so that a match may run across bold or a link
+  if(hits.length>=2000)return;
   var w=D.createTreeWalker(e,4),n,at=[],s='',i,r;while(n=w.nextNode()){if(n.parentNode.closest&&(n.parentNode.closest('.katex-mathml')||n.parentNode.closest('.drawn')))continue;at.push([s.length,n]);s+=n.data}
-  s=s.toLowerCase();for(i=s.indexOf(q);i>=0&&hits.length<2000;i=s.indexOf(q,i+q.length)){r=D.createRange();if(put(r,'setStart',at,i)&&put(r,'setEnd',at,i+q.length))hits.push(r)}});
+  var low=s.toLowerCase(),dot=low.length===s.length?-1:s.indexOf('\u0130'),extra=0,a,z;
+  for(i=low.indexOf(q);i>=0&&hits.length<2000;i=low.indexOf(q,i+q.length)){
+   // Like Core.cut, map i + combining dot back to one capital dotted I. Hits are ordered, so visit each expansion once.
+   a=i-extra;z=a+q.length;
+   while(dot>=0&&dot<z){if(dot<a)a--;if(dot+1<z)z--;extra++;dot=s.indexOf('\u0130',dot+1)}
+   r=D.createRange();if(put(r,'setStart',at,a)&&put(r,'setEnd',at,z))hits.push(r)}});
  for(var i=0;i<hits.length;i++)if(hits[i].getBoundingClientRect().top>=56){hit=i;break}if(hit<0&&hits.length)hit=0;paint(true)}
-function put(r,f,at,i){for(var k=at.length-1;k>=0;k--)if(at[k][0]<i||f==='setStart'&&at[k][0]===i||!k){r[f](at[k][1],Math.min(i-at[k][0],at[k][1].length));return true}return false}
+function put(r,f,at,i){ // at a boundary the next text starts a match and the previous one ends it
+ if(!at.length)return false;
+ var a=0,z=at.length,m;while(a+1<z){m=(a+z)>>1;if(at[m][0]<i||f==='setStart'&&at[m][0]===i)a=m;else z=m}
+ r[f](at[a][1],Math.min(i-at[a][0],at[a][1].length));return true}
 function turn(d){if(hits.length){hit=(hit+d+hits.length)%hits.length;paint(true)}}
 function paint(move){
  $('fn').textContent=$('fi').value?hits.length?(hit+1)+' of '+hits.length:'none':'';
@@ -301,12 +327,18 @@ function branch(d,depth,kids,inside,count){ // folders first, as they stand in o
  each(inside[d]||[],function(f){rows.push([f,function(){return noteRow(f,depth,undefined,null,kids['']&&kids[''].length)}])})}
 function byName(){
  var kids={},inside={},count={},dirs=(list.dirs||[]).slice();
- each(list.files,function(f){var d=dir1(f[1]);(inside[d]=inside[d]||[]).push(f);while(d){count[d]=(count[d]||0)+1;if(dirs.indexOf(d)<0)dirs.push(d);d=dir1(d)}});
+ each(dirs,function(d){count[d]=0});
+ each(list.files,function(f){var d=dir1(f[1]);(inside[d]=inside[d]||[]).push(f);while(d){if(count[d]===undefined){count[d]=0;dirs.push(d)}count[d]++;d=dir1(d)}});
  each(dirs,function(d){var u=dir1(d);(kids[u]=kids[u]||[]).push(d)});branch('',0,kids,inside,count)}
 function newest(l){var g='';each(l.slice().sort(function(a,b){return b[3]-a[3]}),function(f){var w=when1(f[3]),d=dir1(f[1]).slice(0,-1);
  if(w[0]!==g){g=w[0];rows.push(function(x){return function(){return make('p','gr',x)}}(g))}rows.push([f,function(){return noteRow(f,0,(d?d+' \u00b7 ':'')+w[1])}])})}
+function searchName(f){ // As in Markdown.plain. Each fresh file list brings fresh titles.
+ if(f.searchName===undefined){var t=f[2].replace(/<[^>]*>/g,'');
+  if(t.indexOf('&')>=0)t=t.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+  f.searchName=(f[1]+' '+t).toLowerCase()}
+ return f.searchName}
 function sought(q){ // names and titles at once, words in the notes as they are found
- var w=q.toLowerCase().split(/\s+/),l=list.files.filter(function(f){var s=(f[1]+' '+f[2].replace(/<[^>]*>/g,'')).toLowerCase();return w.every(function(x){return s.indexOf(x)>=0})});
+ var w=q.toLowerCase().split(/\s+/),l=list.files.filter(function(f){var s=searchName(f);for(var i=0;i<w.length;i++)if(s.indexOf(w[i])<0)return false;return true});
  if(l.length)rows.push(function(){return make('p','gr',l.length===1?'1 note is called that':l.length+' notes are called that')});each(l,function(f){rows.push(function(){return noteRow(f,0,f[1])})});
  if(!found){if(!l.length)rows.push(function(){return make('p','','No note is called that. With three letters or more, the text is searched too.')});return}
  rows.push(function(){return make('p','gr',found.l.length?'In the text'+(found.done?found.l.length>99?', the first 100':'':' \u2026'):found.done?'No note has these words in its text':'Looking in the text \u2026')});
@@ -324,8 +356,13 @@ function side(){
  if(q)sought(q);else if(order==='new')newest(list.files);else byName();
  if(!q)for(i=0;i<rows.length;i++)if(!rows[i].call&&doc&&(rows[i][0][0]===doc.id||doc.path&&rows[i][0][1]===doc.path))k=i;
  more1(Math.max(120,seen1,reveal?k+60:0));
- if(reveal&&k>=0&&l.children[k]&&l.children[k].scrollIntoView)l.children[k].scrollIntoView({block:'center'});else l.scrollTop=q?0:at;if(!q)reveal=false}
-function seek(){var q=$('q').value.trim(),n=++seeking;W.clearTimeout(asking);found=null;if(q.length>2||/[^\u0000-\u024f]/.test(q)){found={l:[],done:false};asking=W.setTimeout(function(){App.search(q,n)},220)}else App.search('',n);side();$('list').scrollTop=0}
+ if(reveal&&k>=0&&l.children[k]&&l.children[k].scrollIntoView)l.children[k].scrollIntoView({block:'center'});else l.scrollTop=at;if(!q)reveal=false}
+function stopSearch(){ // A new query starts on the first page. Further batches keep the scroll position.
+ seeking++;if(asking)W.clearTimeout(asking);else if(found&&!found.done)App.search('',seeking);
+ asking=0;found=null;drawn=0}
+function seek(){var q=$('q').value.trim();stopSearch();
+ if(q.length>2||/[^\u0000-\u024f]/.test(q)){found={l:[],done:false};asking=W.setTimeout(function(){asking=0;App.search(q,seeking)},220)}
+ side();$('list').scrollTop=0}
 
 // what can be done with a file or a folder: a sheet at the foot of the list
 function shutBox(){$('box').hidden=true;$('box').innerHTML=''}
@@ -337,11 +374,11 @@ function name1(title,value,hint,yes,done){
  i.value=value;i.setAttribute('placeholder',hint);i.setAttribute('enterkeyhint','done');i.setAttribute('aria-label',title);i.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();go1()}});
  x.addEventListener('click',shutBox);y.addEventListener('click',go1);r.appendChild(x);r.appendChild(y);o.appendChild(i);o.appendChild(r);o.hidden=false;i.focus();i.select()}
 function into(d){return d?'in '+d.slice(0,-1):'in '+list.name}
-function newNote(d){leave();name1('New note '+into(d),'','Its name, or leave it empty','Make it',function(v){App.make(d,v,false)})}
+function newNote(d){if(leave())name1('New note '+into(d),'','Its name, or leave it empty','Make it',function(v){App.make(d,v,false)})}
 function newDir(d){name1('New folder '+into(d),'','Its name','Make it',function(v){App.make(d,v,true)})}
 function new1(){ // in the open folder, next to the open note; without a folder Android asks for the place
- if(!list||!list.name){leave();App.create('');return}tab='files';if(!shown1())panel(true);else side();newNote(doc&&doc.path?dir1(doc.path):'')}
-function busy(f){if(talk&&doc&&(doc.id===f[0]||doc.path===f[1])){say('You are talking about this note. Close that first.');return true}if(doc&&doc.path===f[1])leave();return false}
+ if(!list||!list.name){if(leave())App.create(doc?doc.turn:-1,'');return}tab='files';if(!shown1())panel(true);else side();newNote(doc&&doc.path?dir1(doc.path):'')}
+function busy(f){if(!doc||doc.id!==f[0]&&doc.path!==f[1])return false;if(talk){say('You are talking about this note. Close that first.');return true}return !leave()}
 function rename1(f,name){if(busy(f))return;var e=/\.\w+$/.exec(name)[0];name1('Another name for '+name,name.slice(0,-e.length),'Its name','Rename',function(v){if(v)App.rename(f[0],/\.(md|markdown|mdown|mkd)$/i.test(v)?v:v+e)})}
 function remove1(f){if(!busy(f))App.remove(f[0])}
 
@@ -397,7 +434,7 @@ function locks(){var no=!!(talk&&talk.open);$('m-a').disabled=$('k-a').disabled=
 function alone(){flag('alone',App.get('talk.off')==='1');$('m-o').value=App.get('talk.off')} // Inkwell is whole without Talk
 function begin(c){ // without a passage: the whole file
  var r;if(!doc||doc.foreign||talk||has('alone'))return;if(ed){leave();if(ed)return}
- r=call('talk',c?c.a:-1,c?c.z:-1);if(r.no){say(r.no);return}
+ r=call('talk',doc.turn,c?c.a:-1,c?c.z:-1);if(r.no){say(r.no);return}
  say('');sheet(false);if(!$('find').hidden)find(false);if(has('panel'))panel(false);
  talk={a:r.a,z:r.z,whole:!c,parts:[],open:false,changed:false,id:0,v:0,next:'',seen:true,at:-1};
  if(W.getSelection&&W.getSelection().removeAllRanges)W.getSelection().removeAllRanges();picked=null;flag('marked',false);
@@ -418,11 +455,12 @@ function answer(d){
  if(!g.seen&&g.parts.length){g.seen=true;g.at=0;see(g.parts[0].e)}signs();
  if(d.done&&g.next){q=g.next;g.next='';ask1(q)}else if(d.done&&chat&&!said)speak(d.say)}
 function ask1(q){
- var g=talk,r,c;q=q.trim();if(!g||!q)return;if(g.open){g.next=(g.next?g.next+'\n':'')+q;return} // said meanwhile: it goes with the next breath
+ var g=talk,r,c,part;q=q.trim();if(!g||!q)return;if(g.open){g.next=(g.next?g.next+'\n':'')+q;return} // said meanwhile: it goes with the next breath
  c=g.mark;if(c&&c.a!=null&&!g.whole&&(c.a<g.a||c.z>g.z)){ // elsewhere: the talk moves there, unless something new is waiting here
   if(g.changed){$('k-q').value=q;tell('Those words are outside the passage that has changed. Keep it or go back first.',true);signs();return}
-  r=call('talk',c.a,c.z);if(r.no){tell(r.no+'.',true);return}g.a=r.a;g.z=r.z;g.v=0;g.at=-1;place([]);draw(doc)}
- r=call('ask',q,agent(),c?c.f.trim():'',c?(c.a!=null?App.source(c.a,c.z):c.part):'');if(r.no)return;free();words(null);g.last=c;g.asked=q;g.open=true;g.id=r.id;g.seen=false;tell('…');signs()}
+  r=call('talk',doc.turn,c.a,c.z);if(r.no){$('k-q').value=q;tell(r.no+'.',true);return}g.a=r.a;g.z=r.z;g.v=0;g.at=-1;place([]);draw(doc)}
+ part=c?(c.a!=null?App.source(doc.turn,c.a,c.z):c.part):'';if(part==null){$('k-q').value=q;return}
+ r=call('ask',doc.turn,q,agent(),c?c.f.trim():'',part);if(r.no){$('k-q').value=q;tell(r.no,true);return}free();words(null);g.last=c;g.asked=q;g.open=true;g.id=r.id;g.seen=false;tell('…');signs()}
 function send(){var q=$('k-q').value,h=hear&&said;if(h)deaf();$('k-q').value='';typed='';left=null;if(q.trim())ask1(q);else if(talk&&talk.open)halt();if(h)listen();signs()}
 function halt(){var d=call('hush');if(!talk||d.no!=null)return;if(chat)talk.next='';d.id=talk.id;answer(d)}
 function moved(){ // another program has written the file: the passage may stand elsewhere now
@@ -434,7 +472,7 @@ function end(yes,quiet){
  if(yes){if(g.open||!g.changed)return;r=call('keep');if(r.no){say(r.no+'.',[['Copy the new text',function(){App.copy(App.now())}]],true);return}}
  voice(false);r=r||null;var h=call('hush');if(!yes)g.changed=!!h.changed;words(null);talk=null;flag('talking',false);$('talk').hidden=true;$('k-q').value='';draw(r||doc);
  if(yes)say('Kept.',[['Undo',function(){if(!talk)back(true)}]]);
- else if(g.changed&&!quiet){var id=doc.id;say('Your text is as it was.',[['Take the new one after all',function(){if(talk||!doc||doc.id!==id)return;if(ed)leave();var x=call('keep');if(x.no)say(x.no+'.');else draw(x)}]])}}
+ else if(g.changed&&!quiet){var id=doc.id,turn=doc.turn;say('Your text is as it was.',[['Take the new one after all',function(){if(talk||!doc||doc.id!==id||doc.turn!==turn||!leave())return;var x=call('keep');if(x.no)say(x.no+'.');else draw(x)}]])}}
 function signs(){
  var g=talk,m=$('k-u'),v=$('k-v'),l;if(!g)return;locks();
  $('k-ok').disabled=g.open||!g.changed;$('k-n').lastChild.textContent=g.changed||g.open?'Go back':'Close';$('k-top').className=g.changed?'dec':'';
@@ -458,7 +496,7 @@ on2('k-go',send);on2('k-ok',function(){end(true)});on2('k-n',function(){end(fals
 each(['m-a','k-a'],function(i){$(i).addEventListener('change',function(){App.set('talk.with',$(i).value);lists()})});$('m-q').addEventListener('change',function(){App.set('talk.answers',$('m-q').value)});
 $('m-y').addEventListener('change',function(){App.set('talk.tongue',$('m-y').value);mouth();App.voices(tongue());signs();if(chat)voice(true)});
 $('m-w').addEventListener('change',function(){var v=$('m-w').value;if(v==='+'){mouth();App.more(tongue())}else{App.set(reads(),v);sample()}});
-on2('m-n',function(){sheet(false);if(App.fresh()){if(talk)tell('This is a new conversation.');else say('The next Talk about this document starts from nothing.')}});
+on2('m-n',function(){sheet(false);if(doc&&App.fresh(doc.turn)){if(talk)tell('This is a new conversation.');else say('The next Talk about this document starts from nothing.')}});
 on2('k-x',function(){words(null);free()});on2('k-c',function(){var g=talk;g.at=(g.at+1)%g.parts.length;see(g.parts[g.at].e);signs()});
 on2('k-on',function(){signin()});on2('k-other',function(){signin(true)});on2('k-t',usage);on2('m-in',function(){if(App.account()){if(talk)end(false);App.signOut()}else signin()});
 on2('k-not',function(){end(false);App.set('talk.off','1');alone();say('Talk is off. Settings can turn it on.')});
@@ -523,11 +561,11 @@ each([['gl',-1],['gr',1]],function(g){var e=$(g[0]),x=null,w0;e.addEventListener
  e.addEventListener('pointermove',function(ev){if(x==null)return;var v=Math.round((w0+2*g[1]*(ev.clientX-x))/(size*(face==='sans'?.5:.42)));hold(function(){wide=Math.max(20,Math.min(ALL,v))})});e.addEventListener('pointerup',function(){x=null;keep()});e.addEventListener('pointercancel',function(){x=null})});
 function sheet(yes){$('aa').hidden=!yes;if(yes){fit();lists();if(App.get('talk.off')!=='1')App.models();if(App.ears()&&App.get('talk.off')!=='1')App.voices(tongue())}}
 function print1(n){ // not before all of it is set
- if(!doc)return;if(!n)leave();n=n||1;each(P.querySelectorAll('.tx,pre[data-lang]'),set);var more=n<25&&P.querySelectorAll('.tx:not(.k),pre[data-lang]:not(.k)').length;W.setTimeout(function(){if(more)print1(n+1);else if(doc)App.print(doc.title||doc.name)},more?120:300)}
+ if(!doc||!n&&!leave())return;var turn=doc.turn;n=n||1;each(P.querySelectorAll('.tx,pre[data-lang]'),set);var more=n<25&&P.querySelectorAll('.tx:not(.k),pre[data-lang]:not(.k)').length;W.setTimeout(function(){if(!doc||doc.turn!==turn)return;if(more)print1(n+1);else App.print(doc.title||doc.name)},more?120:300)}
 
 // ---- hands
 on2('b-side',function(){panel(!shown1())});on2('s-x',function(){panel(false)});on2('pin',function(){pinned=!pinned;App.set('pin',pinned?'1':'');panel(true)});on2('veil',function(){panel(false)});on2('t-files',function(){tab='files';side()});on2('t-heads',function(){tab='heads';side()});on2('t-old',function(){tab='old';side()});$('q').addEventListener('input',seek);
-on2('w-o',function(){order=order==='new'?'':'new';App.set('order',order);reveal=true;side()});on2('s-open',function(){menu('Open',[['A file',function(){leave();App.pick()}],['A folder',function(){App.pickFolder()}]])});on2('w-m',function(){menu(list.name,[['New folder',function(){newDir('')}],['Close all folders',function(){tree.p={};each(list.dirs||[],function(d){tree.p[d]=0});App.set('tree',JSON.stringify(tree));side()}]])});on2('h-in',function(){tab='files';panel(true)});
+on2('w-o',function(){order=order==='new'?'':'new';App.set('order',order);reveal=true;side()});on2('s-open',function(){menu('Open',[['A file',pickFile],['A folder',function(){App.pickFolder()}]])});on2('w-m',function(){menu(list.name,[['New folder',function(){newDir('')}],['Close all folders',function(){tree.p={};each(list.dirs||[],function(d){tree.p[d]=0});App.set('tree',JSON.stringify(tree));side()}]])});on2('h-in',function(){tab='files';panel(true)});
 $('list').addEventListener('scroll',function(){var l=$('list');if(drawn<rows.length&&l.scrollTop+l.clientHeight*3>l.scrollHeight)more1(80)},{passive:true});
 $('side').addEventListener('click',function(ev){if(!$('box').hidden&&!$('box').contains(ev.target)){ev.stopPropagation();ev.preventDefault();shutBox()}},true);
 $('side').addEventListener('keydown',function(ev){ // up and down in the list, and from the search into it
@@ -537,7 +575,8 @@ on2('b-find',function(){find($('find').hidden)});on2('f-x',function(){find(false
 $('fi').addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();turn(ev.shiftKey?-1:1)}});
 on2('b-aa',function(){sheet($('aa').hidden)});$('main').addEventListener('click',function(ev){if(!$('aa').hidden&&!$('b-aa').contains(ev.target))sheet(false)},true);
 on2('pen',function(){write(!writing);if(writing&&!ed)say('Tap a piece to write in it.')});on2('sv',save);
-on2('h-file',function(){leave();App.pick()});on2('h-folder',function(){App.pickFolder()});each(['s-new','h-new'],function(i){on2(i,new1)});
+function pickFile(){if(leave())App.pick()}
+on2('h-file',pickFile);on2('h-folder',function(){App.pickFolder()});each(['s-new','h-new'],function(i){on2(i,new1)});
 W.addEventListener('scroll',function(){
  var y=W.pageYOffset||0;flag('far',y>8);if($('find').hidden&&Math.abs(y-lastY)>12){flag('away',y>lastY&&y>80);lastY=y}
  W.clearTimeout(resting);resting=W.setTimeout(mark,350)},{passive:true});
@@ -552,7 +591,7 @@ D.addEventListener('keydown',function(ev){
  else if(ev.altKey&&k==='ArrowDown'&&doc&&doc.next)go(doc.next[0]);else if(ev.altKey&&k==='ArrowUp'&&doc&&doc.prev)go(doc.prev[0]);
  else if(ev.altKey&&(k==='ArrowLeft'||k==='ArrowRight')){hold(function(){wide=Math.max(20,Math.min(ALL,wide+(k==='ArrowLeft'?-4:4)))});keep()}
  else if(!c)f=false;
- else if(k==='s')save();else if(k==='F'){tab='files';if(!shown1())panel(true);else side();$('q').focus();$('q').select()}else if(k==='f')find(true);else if(k==='o')App.pick();else if(k==='n')new1();else if(k==='e')write(!writing);else if(k==='/')code();else if(k==='p')print1();else if(k==='\\')panel(!shown1());
+ else if(k==='s')save();else if(k==='F'){tab='files';if(!shown1())panel(true);else side();$('q').focus();$('q').select()}else if(k==='f')find(true);else if(k==='o')pickFile();else if(k==='n')new1();else if(k==='e')write(!writing);else if(k==='/')code();else if(k==='p')print1();else if(k==='\\')panel(!shown1());
  else if(k==='='||k==='+'||k==='-'){hold(function(){size=Math.max(13,Math.min(44,size+(k==='-'?-1:1)))});keep()}
  else if(k==='z'&&!(ed&&ed.t.value!==ed.old))back(!ev.shiftKey);else if(k==='y')back(false);else f=false;
  if(f)ev.preventDefault()});
@@ -562,7 +601,7 @@ function goBack(){ // what Back closes first; false: nothing left to close here
 // ---- what Java has to say
 W.on=function(what,x){
  if(what==='opened')show(true);
- else if(what==='followed'){if(ed)leave();if(talk)moved();list=call('files');show(false);if(shown1()&&tab==='files')side()}
+ else if(what==='followed'){if(!leave())failedEdit(ed,'The file changed before this edit could be saved.');if(talk)moved();list=call('files');show(false);if(shown1()&&tab==='files')side()}
  else if(what==='talk')answer(x);else if(what==='ear')heard(x);else if(what==='spoke'){if(x.n===speaking){speaking=0;listen();signs()}}else if(what==='account')account(x);else if(what==='mark')marked();else if(what==='models')lists();else if(what==='voices'){mouths[x.lang]=x.all;mouth()}
  else if(what==='home')home();
  else if(what==='night')colours();
@@ -572,11 +611,11 @@ W.on=function(what,x){
  else if(what==='found'){if(x.n===seeking&&found){found.l=found.l.concat(x.l);found.done=x.done;if(tab==='files'&&shown1())side()}}
  else if(what==='made'){if(x.slice(-1)==='/'){fold(x,true);for(x=dir1(x);x;x=dir1(x))fold(x,true)}else if(!has('dock'))panel(false)}
  else if(what==='renamed'){if($('q').value)seek();if(doc&&!ed)draw(call('page',false));else if(doc)bar()}
- else if(what==='deleted'){if($('q').value&&!x[2])seek();say(x[2]?x[1]+' could not be brought back: '+x[2]:'Deleted '+x[1],[['Bring it back',function(){leave();App.restore(x[0])}]],true)}
- else if(what==='saved'){list=call('files');if(shown1()&&tab==='files')side();if(ed)sync();if(doc&&!ed)draw(call('page',false));else if(doc){doc.dirty=call('around').dirty;bar()}say('Saved')}
- else if(what==='conflict'){if(doc)ask('This file was changed by something else.',[['Keep mine',function(){leave();App.save(true)}],['Take the other',function(){ed=null;flag('open',false);App.reload()}],['Save mine as a copy',function(){leave();App.create(doc.name)}]])}
- else if(what==='copy'){if(doc)ask('This file cannot be written to. Your changes are kept inside Inkwell.',[['Save a copy',function(){leave();App.create(x)}]])}
+ else if(what==='deleted'){if($('q').value&&!x[2])seek();say(x[2]?x[1]+' could not be brought back: '+x[2]:'Deleted '+x[1],[['Bring it back',function(){if(leave())App.restore(x[0])}]],true)}
+ else if(what==='saved'){list=call('files');if(shown1()&&tab==='files')side();if(ed)sync();if(ed&&ed.bad)return;if(doc&&!ed)draw(call('page',false));else if(doc){var a=call('around');if(!a||a.turn!==doc.turn)return;doc.dirty=a.dirty;bar()}say('Saved')}
+ else if(what==='conflict'){if(doc)ask('This file was changed by something else.',[['Keep mine',function(){if(leave())App.save(doc.turn,true)}],['Take the other',function(){ed=null;flag('open',false);App.reload(doc.turn)}],['Save mine as a copy',function(){if(leave())App.create(doc.turn,doc.name)}]])}
+ else if(what==='copy'){if(doc)ask('This file cannot be written to. Your changes are kept inside Inkwell.',[['Save a copy',function(){if(leave())App.create(doc.turn,x)}]])}
  else if(what==='problem'){goal='';if(reading){reading=false;if(shown1()&&tab==='files')side()}say(x,null,true);if(!doc)home()}
- else if(what==='folder'){list=call('files');reading=true;$('q').value='';found=null;tab='files';panel(true)}
- else if(what==='leaving'){sync();mark()}};
+ else if(what==='folder'){stopSearch();list=call('files');reading=true;$('q').value='';tab='files';panel(true)}
+ else if(what==='leaving'){sync();mark();return !ed||!ed.bad}};
 theme=App.get('theme')||'auto';face=App.get('face')||'serif';flag('sans',face==='sans');colours();alone();if(pinned&&App.get('dock')&&W.innerWidth>=900)panel(true);App.ready();

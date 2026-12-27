@@ -52,7 +52,6 @@ import android.widget.FrameLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
@@ -62,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
@@ -86,9 +86,11 @@ public final class Main extends Activity {
     private boolean ready;
     private long walked;
     private Voice voice;
+    private String making;  // source of the outstanding picker request, empty for a blank note
 
     @Override protected void onCreate(Bundle old) {
         super.onCreate(old);
+        if (old != null) making = old.getString("making");
         now = this;
         boolean first = core == null;
         if (first) {
@@ -253,15 +255,19 @@ public final class Main extends Activity {
 
     @Override protected void onNewIntent(final Intent i) {
         super.onNewIntent(i);
-        setIntent(i);
         final Uri u = given(i);
-        if (u != null) leaving(new Runnable() { @Override public void run() { open(u, i.getFlags(), false); } });
+        if (u != null) leaving(new Runnable() { @Override public void run() { setIntent(i); open(u, i.getFlags(), false); } });
+        else setIntent(i);
     }
 
     /** The page hands over what is still being written. */
     private void leaving(final Runnable then) {
         if (!ready) { if (then != null) then.run(); return; }
-        web.evaluateJavascript("on('leaving')", new ValueCallback<String>() { @Override public void onReceiveValue(String x) { if (then != null) then.run(); } });
+        web.evaluateJavascript("on('leaving')", new ValueCallback<String>() { @Override public void onReceiveValue(String x) {
+            if (now != Main.this) return;
+            if (!"true".equals(x)) { core.flush(); return; }  // a draft still needs attention
+            if (then != null) then.run();
+        } });
     }
 
     private final Runnable look = new Runnable() { @Override public void run() {
@@ -284,9 +290,15 @@ public final class Main extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStop() {
+        voice.stop();
+        super.onStop();
+    }
+
     @Override protected void onSaveInstanceState(Bundle b) {
         super.onSaveInstanceState(b);
         b.putString("document", core.id());
+        b.putString("making", making);
     }
 
     @Override protected void onDestroy() {
@@ -332,7 +344,10 @@ public final class Main extends Activity {
     }
 
     private void choose(Intent i, int what) {
-        try { startActivityForResult(i, what); } catch (ActivityNotFoundException e) { tell("problem", Json.quote("This device has no file picker")); }
+        try { startActivityForResult(i, what); } catch (ActivityNotFoundException | SecurityException e) {
+            if (what == MAKE) making = null;
+            tell("problem", Json.quote("This device has no file picker"));
+        }
     }
 
     private Intent near(Intent i) {
@@ -344,10 +359,15 @@ public final class Main extends Activity {
     @Override protected void onActivityResult(int what, int result, Intent data) {
         if (what == SIGN) { hand.postDelayed(new Runnable() { @Override public void run() { if (account.waiting()) tell("account", Json.of("yet", true)); } }, 1000); return; }
         Uri u = result == RESULT_OK && data != null ? data.getData() : null;
+        String from = making;
+        if (what == MAKE) {
+            making = null;
+            if (from == null) return;
+        }
         if (u == null) return;
         keep(u, RW);
         if (what == FILE) core.open(u.toString());
-        else if (what == MAKE) { String from = core.get("making"); if (from.isEmpty()) core.fresh(u.toString()); else core.saveAs(u.toString(), from); }
+        else if (what == MAKE) { if (from.isEmpty()) core.fresh(u.toString()); else core.saveAs(u.toString(), from); }
         else if (what == FOLDER) {
             walked = System.currentTimeMillis();
             String name = u.getLastPathSegment();
@@ -371,7 +391,7 @@ public final class Main extends Activity {
         @JavascriptInterface public void remove(String id) { core.remove(id); }
         @JavascriptInterface public void restore(String key) { core.restore(key); }
         @JavascriptInterface public void search(String words, int n) { core.search(words, n); }
-        @JavascriptInterface public String source(int a, int z) { return core.source(a, z); }
+        @JavascriptInterface public String source(int turn, int a, int z) { return core.source(turn, a, z); }
         @JavascriptInterface public String edit(int n, int a, int z, String old, String text) { return core.edit(n, a, z, old, text); }
         @JavascriptInterface public String insert(int n, int after, String text) { return core.insert(n, after, text); }
         @JavascriptInterface public String tick(int n, int line) { return core.tick(n, line); }
@@ -380,20 +400,20 @@ public final class Main extends Activity {
         @JavascriptInterface public void set(String k, String v) { core.set(k, v); core.flush(); }
         @JavascriptInterface public void seen(int line) { core.seen(line); }
         @JavascriptInterface public void open(String id) { core.open(id); }
-        @JavascriptInterface public void save(boolean sure) { core.save(sure); }
-        @JavascriptInterface public void reload() { core.reload(); }
+        @JavascriptInterface public void save(int turn, boolean sure) { core.save(turn, sure); }
+        @JavascriptInterface public void reload(int turn) { core.reload(turn); }
         @JavascriptInterface public boolean follow(String href) { return core.follow(href); }
         @JavascriptInterface public boolean night() { return Main.this.night(); }
         @JavascriptInterface public void oops(String what) { trouble(what); }
 
         // talking about the text
-        @JavascriptInterface public String talk(int a, int z) { return talk.begin(a, z); }
-        @JavascriptInterface public String ask(String text, String who, String focus, String part) { return talk.ask(text, who, focus, part); }
+        @JavascriptInterface public String talk(int turn, int a, int z) { return talk.begin(turn, a, z); }
+        @JavascriptInterface public String ask(int turn, String text, String who, String focus, String part) { return talk.ask(turn, text, who, focus, part); }
         @JavascriptInterface public String hush() { return talk.hush(); }
         @JavascriptInterface public String keep() { return talk.keep(); }
         @JavascriptInterface public String where() { return talk.where(); }
         @JavascriptInterface public void models() { names(); }
-        @JavascriptInterface public boolean fresh() { return talk.fresh(); }
+        @JavascriptInterface public boolean fresh(int turn) { return talk.fresh(turn); }
         @JavascriptInterface public String now() { return talk.text(); }
         @JavascriptInterface public boolean account() { return account.ready(); }
         @JavascriptInterface public String email() { return account.email(); }
@@ -421,7 +441,7 @@ public final class Main extends Activity {
         @JavascriptInterface public void copy(final String text) { hand.post(new Runnable() { @Override public void run() { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Inkwell", text)); } }); }
 
         @JavascriptInterface public String notices() {
-            try (InputStream i = getAssets().open("notices.txt")) { return health() + "\n" + new String(all(i, 0), StandardCharsets.UTF_8); } catch (IOException e) { return health(); }
+            try (InputStream i = getAssets().open("notices.txt")) { return health() + "\n" + new String(i.readAllBytes(), StandardCharsets.UTF_8); } catch (IOException e) { return health(); }
         }
 
         @JavascriptInterface public void ready() {
@@ -444,10 +464,12 @@ public final class Main extends Activity {
         @JavascriptInterface public void pickFolder() { hand.post(new Runnable() { @Override public void run() { choose(near(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)), FOLDER); } }); }
 
         /** With a name: a copy of the open document. Without: a new, empty note. */
-        @JavascriptInterface public void create(final String name) {
-            core.set("making", name.isEmpty() ? "" : core.id());
-            core.flush();
+        @JavascriptInterface public void create(int turn, final String name) {
+            final String from = name.isEmpty() ? "" : core.id(turn);
+            if (from == null) return;
             hand.post(new Runnable() { @Override public void run() {
+                if (making != null || web == null) return;
+                making = from;
                 choose(near(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/markdown").putExtra(Intent.EXTRA_TITLE, name.isEmpty() ? "note.md" : name)), MAKE);
             } });
         }
@@ -466,7 +488,6 @@ public final class Main extends Activity {
         }
     }
 
-    /** Gives the page its own files and the pictures of the open folder, and nothing else. */
     /** Adds Talk to what Android offers for marked words. */
     private static final class Page extends WebView {
         private static final int TALK = 0x7d1;
@@ -493,6 +514,7 @@ public final class Main extends Activity {
         }
     }
 
+    /** Gives the page its own files and the pictures of the open folder, and nothing else. */
     private final class Client extends WebViewClient {
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
 
@@ -501,14 +523,18 @@ public final class Main extends Activity {
             String p = u.getPath();
             if ("data".equals(u.getScheme())) return null;
             try {
-                if (!HOST.equals(u.getHost()) || p == null || p.contains("..")) return answer(404, "text/plain", new byte[0]);
+                if (!"https".equals(u.getScheme()) || !HOST.equals(u.getHost()) || p == null || p.contains("..")) return missing();
                 String name = p.equals("/") ? "page.html" : p.substring(1), type = type(name);
-                if (type == null) return answer(404, "text/plain", new byte[0]);
-                if (!name.startsWith("doc/")) try (InputStream i = getAssets().open(name)) { return answer(200, type, all(i, 0)); }
+                if (type == null) return missing();
+                // WebView consumes and closes the stream. Do not copy entire images into the Java heap.
+                if (!name.startsWith("doc/")) return answer(200, type, getAssets().open(name));
                 String id = type.startsWith("image/") ? core.picture(name.substring(4)) : null;
-                if (id != null) try (InputStream i = getContentResolver().openInputStream(Uri.parse(id))) { if (i != null) return answer(200, type, all(i, 0)); }
-            } catch (IOException | RuntimeException e) { Log.w("Inkwell", "not served: " + p, e); }
-            return answer(404, "text/plain", new byte[0]);
+                if (id != null) {
+                    InputStream i = getContentResolver().openInputStream(Uri.parse(id));
+                    if (i != null) return answer(200, type, i);
+                }
+            } catch (IOException | RuntimeException e) { Log.w("Inkwell", "Resource unavailable: " + e.getClass().getSimpleName()); }
+            return missing();
         }
 
         @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
@@ -517,8 +543,10 @@ public final class Main extends Activity {
         }
     }
 
-    private static WebResourceResponse answer(int code, String type, byte[] b) {
-        return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, code, code == 200 ? "OK" : "Not Found", Collections.singletonMap("Cache-Control", "no-cache"), new ByteArrayInputStream(b));
+    private static WebResourceResponse missing() { return answer(404, "text/plain", new ByteArrayInputStream(new byte[0])); }
+
+    private static WebResourceResponse answer(int code, String type, InputStream data) {
+        return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, code, code == 200 ? "OK" : "Not Found", Collections.singletonMap("Cache-Control", "no-store"), data);
     }
 
     private static String type(String name) {
@@ -537,13 +565,6 @@ public final class Main extends Activity {
             case "svg": return "image/svg+xml";
             default: return null;
         }
-    }
-
-    private static byte[] all(InputStream i, int limit) throws IOException {
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
-        byte[] b = new byte[65536];
-        for (int n; (limit == 0 || o.size() < limit) && (n = i.read(b, 0, limit == 0 ? b.length : Math.min(b.length, limit - o.size()))) > 0; ) o.write(b, 0, n);
-        return o.toByteArray();
     }
 
     /** Files by their content:// address. */
@@ -576,7 +597,7 @@ public final class Main extends Activity {
         @Override public byte[] read(String id, int limit) throws IOException {
             try (InputStream i = cr.openInputStream(Uri.parse(id))) {
                 if (i == null) throw new FileNotFoundException();
-                byte[] b = all(i, limit == 0 ? Core.LIMIT + 1 : limit);
+                byte[] b = i.readNBytes(limit == 0 ? Core.LIMIT + 1 : limit);
                 if (b.length > Core.LIMIT) throw new IOException("it is larger than 16 MB");
                 return b;
             }
@@ -630,15 +651,17 @@ public final class Main extends Activity {
             Uri tree = Uri.parse(folder);
             List<Core.Info> out = new ArrayList<>();
             ArrayDeque<String[]> todo = new ArrayDeque<>();
+            HashSet<String> visited = new HashSet<>();
             todo.add(new String[]{DocumentsContract.getTreeDocumentId(tree), ""});
             String[] want = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
                     DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_FLAGS};
             for (String[] d; (d = todo.poll()) != null && out.size() < 20000; ) {
+                if (!visited.add(d[0])) continue;
                 try (Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, d[0]), want, null, null, null)) {
                     if (c == null) { if (d[1].isEmpty()) throw new FileNotFoundException(); continue; }
-                    while (c.moveToNext()) {
+                    while (out.size() < 20000 && c.moveToNext()) {
                         String id = c.getString(0), name = c.getString(1);
-                        if (name == null || name.startsWith(".") || name.equals("node_modules")) continue;
+                        if (id == null || name == null || name.isEmpty() || name.contains("/") || name.startsWith(".") || name.equals("node_modules")) continue;
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) {
                             todo.add(new String[]{id, d[1] + name + "/"});
                             out.add(new Core.Info(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), name, d[1] + name + "/", 0, 0, true));

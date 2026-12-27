@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.text.Collator;
 import java.util.*;
 import java.util.concurrent.Executor;
+import java.util.regex.Pattern;
 
 /** Everything Inkwell does, apart from Android itself: the open document, saving, the folder, what is remembered. */
 final class Core {
@@ -54,14 +55,15 @@ final class Core {
     private Info at;
     private byte[] base = new byte[0];  // what the file held when it was last read or written
     private boolean dirty, restored;
-    private long told;  // the version of the file that a warning was given for
-    private final Map<String, Integer> keys = new HashMap<>();
-    private final Set<String> sent = new HashSet<>();
+    private String conflict;  // fingerprint of the external version the user was warned about
+    private Map<String, BlockKey> keys = new HashMap<>();
+    private int nextKey;
 
     // the folder
     private List<Info> notes = new ArrayList<>(), dirs = new ArrayList<>();
     private final Map<String, Info> byPath = new HashMap<>();
-    private final Map<String, String> titles = new HashMap<>();
+    private final Map<String, Title> titles = new HashMap<>();
+    private boolean loaded;
     private int walks;
 
     Core(File dir, Disk disk, Out out, Executor io, Executor slow) {
@@ -102,11 +104,19 @@ final class Core {
 
     void set(String k, String v) { synchronized (kept) { if (v == null || v.isEmpty()) kept.remove(k); else kept.setProperty(k, v); } }
 
+    private boolean flushQueued;
+
     void flush() {
+        synchronized (kept) {
+            if (flushQueued) return;
+            flushQueued = true;
+        }
         io.execute(new Runnable() { @Override public void run() {
+            Properties snapshot = new Properties();
+            synchronized (kept) { snapshot.putAll(kept); flushQueued = false; }
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             try {
-                synchronized (kept) { Writer w = new OutputStreamWriter(b, StandardCharsets.UTF_8); kept.store(w, null); w.flush(); }
+                Writer w = new OutputStreamWriter(b, StandardCharsets.UTF_8); snapshot.store(w, null); w.flush();
                 put(new File(dir, "state"), b.toByteArray());
             } catch (IOException e) { /* only comforts are lost */ }
         } });
@@ -124,9 +134,14 @@ final class Core {
 
     static String hash(byte[] b) {
         try {
-            StringBuilder s = new StringBuilder();
-            for (byte x : MessageDigest.getInstance("SHA-1").digest(b)) s.append(String.format("%02x", x & 255));
-            return s.toString();
+            byte[] digest = MessageDigest.getInstance("SHA-1").digest(b);
+            String hex = "0123456789abcdef";
+            char[] chars = new char[digest.length * 2];
+            for (int i = 0; i < digest.length; i++) {
+                chars[2*i] = hex.charAt((digest[i] & 255) >>> 4);
+                chars[2*i+1] = hex.charAt(digest[i] & 15);
+            }
+            return new String(chars);
         } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
@@ -190,9 +205,7 @@ final class Core {
             try {
                 try { read(real); } catch (IOException | RuntimeException e) {
                     if (gone(e)) { forget(real); flush(); }
-                    byte[] mine = take(unsaved(id));
-                    if (mine == null) throw e;
-                    lost(LOST + unsaved(id).getName(), mine);  // the file cannot be reached, but what was written can
+                    if (!lost(LOST + unsaved(id).getName())) throw e;
                     if (!id.startsWith(LOST)) out.event("problem", Json.quote("This file cannot be reached: " + why(e) + ". Here is your text that was not saved; save it as a copy"));
                 }
             } catch (IOException | RuntimeException e) {
@@ -208,17 +221,26 @@ final class Core {
         Info i = disk.info(id);
         if (i.size > LIMIT) throw new IOException("it is larger than 16 MB");
         byte[] b = disk.read(id, 0);
-        for (int k = 0; k < Math.min(b.length, 4096); k++) if (b[k] == 0) throw new IOException("it is not a text file");
+        checkText(b);
         Info twin = twin(i, b);
         show(twin == null ? i : at(i, twin.path), b, true);
     }
 
-    private void lost(String id, byte[] b) {
+    private boolean lost(String id) {
+        Draft previous;
         synchronized (this) {
-            turn++; doc = new Doc(b); at = new Info(id, who(id)[0], null, 0, 0, false); base = null; dirty = true; restored = false; told = 0;
-            keys.clear(); sent.clear();
+            File u = unsaved(id);
+            boolean waiting = pending != null && u.equals(unsaved(at.id));
+            byte[] b = waiting ? pending.text : take(u);
+            if (b == null) return false;
+            String name = waiting ? at.name : who(id)[0];
+            if (waiting) base = null;  // even an undo to the original is now the only copy
+            previous = advance(); doc = new Doc(b); at = new Info(id, name, null, 0, 0, false); base = null; dirty = true; restored = false; conflict = null;
+            resetBlocks();
         }
+        if (previous != null) previous.run();
         out.event("opened", "null");
+        return true;
     }
 
     static String why(Exception e) {
@@ -241,29 +263,37 @@ final class Core {
         return null;
     }
 
+    private static final Pattern DOCUMENT = Pattern.compile("content://([^/]+)/(?:tree/[^/]+/)?document/([^/?#]+)");
+
     /** Android gives one file several addresses: alone, or by way of a folder. Whose it is and its own number stay the same. */
     static String document(String id) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("content://([^/]+)/(?:tree/[^/]+/)?document/([^/?#]+)").matcher(id);
+        java.util.regex.Matcher m = DOCUMENT.matcher(id);
         return m.matches() ? m.group(1) + "\t" + plain(m.group(2)) : null;
     }
 
     private static String plain(String s) { try { return URLDecoder.decode(s.replace("+", "%2B"), "UTF-8"); } catch (UnsupportedEncodingException | IllegalArgumentException e) { return s; } }
 
     private void show(Info i, byte[] b, boolean restore) {
-        String title;
+        Draft previous;
         synchronized (this) {
             File u = unsaved(i.id);
-            byte[] mine = restore ? take(u) : null, was = restore ? take(new File(u.getPath() + ".base")) : null;
-            turn++; doc = new Doc(b); at = i; base = b; dirty = restored = false; told = 0;
-            if (mine != null && Arrays.equals(mine, b)) drop(u);  // it has reached the file: it must not come back later
-            else if (mine != null) {
-                doc = new Doc(mine); dirty = restored = true;
-                if (was != null && !new String(was, StandardCharsets.UTF_8).equals(hash(b))) base = null;  // the file changed since: saving will ask
+            // An edit can reach the old page after this open was queued. Prefer it to the last disk snapshot.
+            boolean waiting = restore && pending != null && u.equals(unsaved(at.id));
+            byte[] mine = waiting ? (dirty ? pending.text : null) : restore ? take(u) : null;
+            if (mine != null && Arrays.equals(mine, b)) { drop(u); mine = null; }
+            byte[] original = b;
+            if (mine != null) {
+                if (waiting) original = base;
+                else {
+                    byte[] was = take(new File(u.getPath() + ".base"));
+                    if (was == null || !new String(was, StandardCharsets.UTF_8).equals(hash(b))) original = null;
+                }
             }
-            keys.clear(); sent.clear();
-            title = Markdown.title(doc.text());
-            remember(i, title);
+            previous = advance(); doc = new Doc(mine == null ? b : mine); at = i; base = original; dirty = restored = mine != null; conflict = null;
+            resetBlocks();
+            remember(i, Markdown.title(doc.text()));
         }
+        if (previous != null) previous.run();
         out.event("opened", "null");
         flush();
     }
@@ -272,39 +302,85 @@ final class Core {
 
     synchronized String id() { return at == null ? "" : at.id; }
 
-    synchronized void close() { turn++; doc = null; at = null; dirty = false; keys.clear(); sent.clear(); set("last", ""); }
+    synchronized int turn() { return turn; }
+    synchronized String id(int n) { return n == turn && at != null ? at.id : null; }
+    synchronized String talkId(int n) { return doc == null || doc.foreign ? null : id(n); }
+
+    synchronized void close() { advance(); doc = null; at = null; base = null; dirty = false; conflict = null; resetBlocks(); set("last", ""); }
 
     // ---- the page
 
     synchronized String page() { return page(false); }
 
+    /** Only the previous render can be reused. Duplicate blocks each need their own element. */
+    private static final class BlockKey {
+        final int id, sent;
+        int count;
+        BlockKey(int id, int sent) { this.id = id; this.sent = sent; }
+    }
+
+    // Keep only the most recent block positions and headings. HTML is still sent just once per block.
+    private Layout layout;
+
+    private final class Layout implements Markdown.Links {
+        final String here = at.path == null ? null : up(at.path);
+        boolean pictures, math, code;
+        int words;
+        Json.Raw blocks, heads;
+        String title;
+
+        @Override public String picture(String src) {
+            pictures = true;
+            String x = here == null ? null : resolve(here, src);
+            return x == null || !byPath.containsKey(x) ? null : "/doc/" + encode(x);
+        }
+    }
+
+    private void picturesChanged() { if (layout != null && layout.pictures) layout = null; }
+    private void resetBlocks() { layout = null; keys.clear(); nextKey = 0; }
+
     /** All that is on the page now; the HTML only of what the page has not had before, unless it starts afresh. */
     synchronized String page(boolean fresh1) {
         if (doc == null) return "null";
-        if (fresh1) { keys.clear(); sent.clear(); }
-        final String here = at.path == null ? null : at.path.contains("/") ? at.path.substring(0, at.path.lastIndexOf('/') + 1) : "";
-        Markdown.Page p = Markdown.page(doc.text(), new Markdown.Links() { @Override public String picture(String src) {
-            String x = here == null ? null : resolve(here, src);
-            return x == null || !byPath.containsKey(x) ? null : "/doc/" + encode(x);
-        } });
-        List<Json.Raw> blocks = new ArrayList<>(), heads = new ArrayList<>();
+        if (fresh1) resetBlocks();
+        Json.Raw html = layout == null ? render() : Json.raw("{}");
+        int k = place();
+        return Json.of("turn", turn, "blocks", layout.blocks, "html", html, "heads", layout.heads, "title", layout.title, "name", at.name, "path", at.path == null ? "" : at.path,
+                "words", layout.words, "lines", doc.size(), "dirty", dirty, "undo", doc.can(true), "redo", doc.can(false), "math", layout.math, "code", layout.code, "can", at.writable && !doc.foreign, "foreign", doc.foreign, "restored", restored,
+                "prev", near(k < 0 ? -1 : k - 1), "next", near(k < 0 ? -1 : k + 1), "at", number(get("at." + hash(at.id))), "id", at.id);
+    }
+
+    private Json.Raw render() {
+        Layout result = new Layout();
+        Markdown.Page p = Markdown.page(doc.text(), result);
+        StringBuilder blocks = new StringBuilder("["), heads = new StringBuilder("[");
         StringBuilder fresh = new StringBuilder("{");
-        Map<Integer, Integer> twice = new HashMap<>();
+        Map<String, BlockKey> current = new HashMap<>();
         for (Markdown.Block b : p.blocks) {
             String full = b.kind + b.html;  // with the lines of its tasks: when they move, it is a new piece
-            Integer k = keys.get(full);
-            if (k == null) keys.put(full, k = keys.size());
-            Integer n = twice.get(k);
-            twice.put(k, n == null ? 1 : n + 1);
-            String key = n == null ? "" + k : k + "." + n;
-            blocks.add(Json.raw("[" + Json.quote(key) + "," + b.start + "," + b.end + "," + Json.quote(b.kind) + "]"));
-            if (sent.add(key)) fresh.append(fresh.length() > 1 ? "," : "").append(Json.quote(key)).append(':').append(Json.quote(b.html));
+            BlockKey k = current.get(full);
+            if (k == null) {
+                BlockKey old = keys.get(full);
+                k = old == null ? new BlockKey(nextKey++, 0) : new BlockKey(old.id, old.count);
+                current.put(full, k);
+            }
+            int n = k.count++;
+            String key = n == 0 ? Integer.toString(k.id) : k.id + "." + n;
+            String quoted = Json.quote(key);
+            if (blocks.length() > 1) blocks.append(',');
+            blocks.append('[').append(quoted).append(',').append(b.start).append(',').append(b.end).append(',').append(Json.quote(b.kind)).append(']');
+            if (n >= k.sent) fresh.append(fresh.length() > 1 ? "," : "").append(quoted).append(':').append(Json.quote(b.html));
         }
-        for (Markdown.Head h : p.heads) heads.add(Json.raw("[" + h.level + "," + h.line + "," + Json.quote(h.id) + "," + Json.quote(h.html) + "]"));
-        int k = place();
-        return Json.of("turn", turn, "blocks", Json.raw(Json.list(blocks)), "html", Json.raw(fresh.append('}').toString()), "heads", Json.raw(Json.list(heads)), "title", p.title, "name", at.name, "path", at.path == null ? "" : at.path,
-                "words", doc.words(), "lines", doc.size(), "dirty", dirty, "undo", doc.can(true), "redo", doc.can(false), "math", p.math, "code", p.code, "can", at.writable && !doc.foreign, "foreign", doc.foreign, "restored", restored,
-                "prev", near(k < 0 ? -1 : k - 1), "next", near(k < 0 ? -1 : k + 1), "at", number(get("at." + hash(at.id))), "id", at.id);
+        keys = current;
+        for (Markdown.Head h : p.heads) {
+            if (heads.length() > 1) heads.append(',');
+            heads.append('[').append(h.level).append(',').append(h.line).append(',').append(Json.quote(h.id)).append(',').append(Json.quote(h.html)).append(']');
+        }
+        result.blocks = Json.raw(blocks.append(']').toString());
+        result.heads = Json.raw(heads.append(']').toString());
+        result.title = p.title; result.math = p.math; result.code = p.code; result.words = doc.words();
+        layout = result;
+        return Json.raw(fresh.append('}').toString());
     }
 
     private static int number(String s) { try { return Integer.parseInt(s); } catch (NumberFormatException e) { return 0; } }
@@ -324,14 +400,26 @@ final class Core {
         return Json.raw(Json.list(Arrays.asList(n.id, label(n))));
     }
 
+    /** A title is parsed at most once while its file stays in the folder. Only the source goes to disk. */
+    private static final class Title {
+        final String text;
+        String html;
+        Title(String text) { this.text = text; }
+    }
+
+    private static String version(Info i) { return i.id + "\t" + i.modified + "\t" + i.size; }
+
     private String label(Info n) {
-        String t = titles.get(n.id + "\t" + n.modified);
-        return t == null || t.isEmpty() ? Markdown.escape(n.name.replaceFirst("(?i)\\.(md|markdown|mdown|mkd)$", "")) : Markdown.inline(t);
+        Title t = titles.get(version(n));
+        if (t == null || t.text.isEmpty()) return Markdown.escape(EXTENSION.matcher(n.name).replaceFirst(""));
+        if (t.html == null) t.html = Markdown.inline(t.text);
+        return t.html;
     }
 
     synchronized void seen(int line) { if (at != null) set("at." + hash(at.id), line > 0 ? "" + line : ""); }
 
     synchronized String source(int a, int z) { return doc == null ? "" : doc.source(a, z < 0 ? doc.size() - 1 : z); }
+    synchronized String source(int n, int a, int z) { return n == turn && doc != null ? source(a, z) : null; }
 
     synchronized String edit(int a, int z, String old, String text) {
         if (doc == null || doc.foreign) return no("This file can only be read");
@@ -374,14 +462,16 @@ final class Core {
 
     /** Whole pieces of the document, or all of it, as they stood at one moment. */
     static final class Passage {
-        int a, z; boolean whole; String id, text, title, all, before, after; List<Markdown.Block> blocks = new ArrayList<>();
+        int turn, a, z; boolean whole; String id, text, title, all, before, after; List<Markdown.Block> blocks = new ArrayList<>();
     }
+
+    synchronized Passage passage(int n, int a, int z) { return n == turn ? passage(a, z) : null; }
 
     /** The pieces that lines a to z touch; everything if a is below 0. Null if there is nothing that could be changed. */
     synchronized Passage passage(int a, int z) {
         if (doc == null || doc.foreign) return null;
         Passage p = new Passage();
-        p.all = doc.source(0, doc.size() - 1); p.id = at.id; p.whole = a < 0;
+        p.turn = turn; p.all = doc.source(0, doc.size() - 1); p.id = at.id; p.whole = a < 0;
         List<Markdown.Block> all = Markdown.page(p.all, Markdown.Links.NONE).blocks;
         p.a = a < 0 ? 0 : Math.min(a, doc.size() - 1); p.z = a < 0 ? doc.size() - 1 : Math.max(p.a, Math.min(z, doc.size() - 1));
         for (Markdown.Block b : all) if (b.start <= p.z && b.end >= p.a) { p.a = Math.min(p.a, b.start); p.z = Math.max(p.z, b.end); }
@@ -399,7 +489,10 @@ final class Core {
         int n = p.z - p.a, a = -1;
         if (p.whole) a = n == doc.size() - 1 && doc.source(0, n).equals(p.text) ? 0 : -1;
         else if (doc.source(p.a, p.z).equals(p.text) && p.z < doc.size()) a = p.a;
-        else for (int i = 0; i + n < doc.size(); i++) if (doc.source(i, i).equals(p.blocks.isEmpty() ? null : first(p.text)) && doc.source(i, i + n).equals(p.text)) { if (a >= 0) return null; a = i; }
+        else if (!p.blocks.isEmpty()) {
+            String start = first(p.text);
+            for (int i = 0; i + n < doc.size(); i++) if (doc.source(i, i).equals(start) && doc.source(i, i + n).equals(p.text)) { if (a >= 0) return null; a = i; }
+        }
         if (a < 0) return null;
         Passage q = passage(p.whole ? -1 : a, a + n);
         return q != null && q.a == a && q.z == a + n ? q : null;
@@ -423,75 +516,133 @@ final class Core {
     /** The same for every address of one file. */
     private static String one(String id) { String d = document(id); return d == null ? id : d; }
 
-    /** After every change: a copy inside the app, so that nothing is lost when Android closes it. */
+    /** Name and base normally stay unchanged through many autosaves. Avoid syncing both files on every edit. */
+    private static void metadata(File u, String suffix, String value) throws IOException {
+        File f = new File(u.getPath() + suffix);
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (!Arrays.equals(take(f), bytes)) put(f, bytes);
+    }
+
+    private static void checkSize(byte[] b) throws IOException {
+        if (b.length > LIMIT) throw new IOException("the text exceeds the 16 MB limit");
+    }
+
+    private static void checkText(byte[] b) throws IOException {
+        checkSize(b);
+        for (int k = 0; k < Math.min(b.length, 4096); k++) if (b[k] == 0) throw new IOException("it is not a text file");
+    }
+
+    // At most one waiting write per open document. Keep its original place in the serial I/O queue.
+    private Draft pending;
+
     private void changed() {
-        final Doc d = doc;
-        final byte[] b = doc.bytes(), was = base;
-        final Info i = at;
-        final int n = ++edits;
+        layout = null;
+        edits++;
         restored = false;
-        dirty = was == null || !Arrays.equals(b, was);
-        io.execute(new Runnable() { @Override public void run() {
-            byte[] from; Info to;
+        boolean queue = pending == null;
+        if (queue) pending = new Draft();
+        pending.text = doc.bytes();
+        dirty = base == null || !Arrays.equals(pending.text, base);
+        if (queue) io.execute(pending);
+    }
+
+    private byte[] currentBytes() { return pending == null ? doc.bytes() : pending.text; }
+
+    // On the I/O thread, finish a late edit outside the lock before another queued open or copy can read it.
+    private Draft advance() {
+        layout = null;
+        Draft previous = pending;
+        if (previous != null) previous.freeze();
+        turn++;
+        return previous;
+    }
+
+    private final class Draft implements Runnable {
+        byte[] text, from;
+        Info to;
+
+        // Resolve the destination after any rename or save, before the next document takes its place.
+        void freeze() { to = at; from = base; pending = null; }
+
+        @Override public void run() {
+            byte[] b, original;
             synchronized (Core.this) {
-                boolean here = doc == d;  // or another document has been opened meanwhile; this one's words are kept all the same
-                if (here && n != edits) return;  // a newer copy follows
-                from = here ? base : was; to = here ? at : i;
+                if (text == null) return;  // already written when switching documents
+                if (pending == this) freeze();
+                b = text; original = from; text = from = null;
             }
             File u = unsaved(to.id);
             try {
-                if (from != null && Arrays.equals(b, from)) { drop(u); return; }
-                put(new File(u.getPath() + ".base"), (from == null ? "?" : hash(from)).getBytes(StandardCharsets.UTF_8));
-                if (!to.id.startsWith(LOST)) put(new File(u.getPath() + ".name"), (flat(to.name) + "\n" + to.id).getBytes(StandardCharsets.UTF_8));
+                if (Arrays.equals(b, original)) { drop(u); return; }
+                metadata(u, ".base", original == null ? "?" : hash(original));
+                if (!to.id.startsWith(LOST)) metadata(u, ".name", flat(to.name) + "\n" + to.id);
                 put(u, b);
             } catch (IOException e) { out.event("problem", Json.quote("No safety copy could be kept: " + why(e))); }
-        } });
+        }
     }
 
     private static void drop(File u) { u.delete(); new File(u.getPath() + ".base").delete(); new File(u.getPath() + ".name").delete(); }
 
-    /** Writes the file. If something else changed it meanwhile, it asks first, unless sure. */
-    void save(final boolean sure) {
+    synchronized void save(boolean sure) { save(turn, sure); }
+
+    /** A confirmation covers only the document and the external version that prompted it. */
+    void save(final int requested, boolean sure) {
+        final String approved;
+        synchronized (this) { approved = sure ? conflict : null; }
         io.execute(new Runnable() { @Override public void run() {
-            byte[] mine, was; Info i;
+            byte[] mine, was; Info i; int revision;
             boolean began = false;
-            synchronized (Core.this) { i = doc == null || dirty ? null : at; }
+            synchronized (Core.this) {
+                if (requested != turn || doc == null) return;
+                i = dirty ? null : at;
+            }
             if (i != null) try { disk.read(i.id, 1); } catch (IOException | RuntimeException e) {
                 if (gone(e)) synchronized (Core.this) { if (doc != null && at.id.equals(i.id) && !dirty) { base = null; changed(); } }  // something has deleted it: what is on the page is all there is
             }
             synchronized (Core.this) {
-                if (doc == null || !dirty) { out.event("saved", "null"); return; }
+                if (requested != turn || doc == null) return;
+                if (!dirty) { out.event("saved", "null"); return; }
                 if (!at.writable) { out.event("copy", Json.quote(at.name)); return; }
-                mine = doc.bytes(); was = base; i = at;
+                mine = currentBytes(); was = base; i = at; revision = edits;
             }
             try {
+                checkSize(mine);  // refuse before truncating a file we could not read back
                 byte[] now = disk.read(i.id, 0);
                 if (!Arrays.equals(now, mine)) {
-                    if (!sure && (was == null || !Arrays.equals(now, was))) { out.event("conflict", "null"); return; }
+                    if (!Arrays.equals(now, was)) {
+                        String version = hash(now);
+                        if (!version.equals(approved)) {
+                            synchronized (Core.this) { conflict = version; }
+                            out.event("conflict", "null");
+                            return;
+                        }
+                    }
                     put(new File(dir, "before/" + hash(i.id)), now);
                     began = true;
                     disk.write(i.id, mine);
                     if (!Arrays.equals(disk.read(i.id, 0), mine)) throw new IOException("the file does not read back as it was written");
                 }
-                wrote(i, mine);
+                wrote(i, mine, revision);
             } catch (IOException | RuntimeException e) {
-                if (began) try {  // what a broken write left behind is ours, not somebody's change
+                if (began) try {  // allow a retry after a truncated write, but never silently adopt another writer's text
                     byte[] left = disk.read(i.id, 0);
-                    File u = unsaved(i.id);
-                    synchronized (Core.this) { if (at != null && at.id.equals(i.id)) base = left; }
-                    if (u.exists()) put(new File(u.getPath() + ".base"), hash(left).getBytes(StandardCharsets.UTF_8));
+                    if (left.length < mine.length && Arrays.equals(left, 0, left.length, mine, 0, left.length)) {
+                        File u = unsaved(i.id);
+                        synchronized (Core.this) { if (requested == turn) base = left; }
+                        if (u.exists()) put(new File(u.getPath() + ".base"), hash(left).getBytes(StandardCharsets.UTF_8));
+                    }
                 } catch (IOException | RuntimeException x) { /* it cannot even be read */ }
                 if (gone(e)) out.event("copy", Json.quote(i.name)); else out.event("problem", Json.quote("Not saved: " + why(e) + ". Your changes are kept inside Inkwell"));
             }
         } });
     }
 
-    private void wrote(Info i, byte[] mine) throws IOException {
+    private void wrote(Info i, byte[] mine, int revision) throws IOException {
         Info n = disk.info(i.id);
         synchronized (this) {
             if (at == null || !at.id.equals(i.id)) return;
             base = mine; at = new Info(at.id, at.name, at.path, n.modified, n.size, at.writable);
-            dirty = !Arrays.equals(doc.bytes(), mine); restored = false; renew();
+            dirty = edits != revision && !Arrays.equals(currentBytes(), mine); restored = false; conflict = null; renew();
             if (!dirty) drop(unsaved(i.id));
         }
         out.event("saved", "null");
@@ -504,7 +655,8 @@ final class Core {
         if (k < 0) return;
         Info n = new Info(o.id, o.name, o.path, at.modified, at.size, o.writable);
         notes = new ArrayList<>(notes); notes.set(k, n); byPath.put(n.path, n);
-        titles.remove(o.id + "\t" + o.modified); titles.put(n.id + "\t" + n.modified, flat(Markdown.title(doc.text())));
+        titles.remove(version(o)); titles.put(version(n), new Title(flat(Markdown.title(doc.text()))));
+        forgetText(o.id);
     }
 
     /** A document goes on as another file, which Android has just made. From: the document it was asked for, open or not. */
@@ -512,19 +664,21 @@ final class Core {
         io.execute(new Runnable() { @Override public void run() {
             try {
                 Doc d = null; byte[] mine = null;
-                synchronized (Core.this) { if (doc != null && at.id.equals(from)) { d = doc; mine = doc.bytes(); } }
+                synchronized (Core.this) { if (doc != null && at.id.equals(from)) { d = doc; mine = currentBytes(); } }
                 if (mine == null) mine = take(unsaved(from));  // Android has closed the app in between
                 if (mine == null) mine = disk.read(from, 0);
+                checkSize(mine);
                 disk.write(id, mine);
                 if (!Arrays.equals(disk.read(id, 0), mine)) throw new IOException("the file does not read back as it was written");
                 Info n = disk.info(id);
+                if (!one(id).equals(one(from))) out.made(id);
                 drop(unsaved(from));
                 boolean on;
                 synchronized (Core.this) {
                     on = d != null && doc == d;
                     if (on) {  // what was typed meanwhile, and what can be undone, go along
                         String place = get("at." + hash(from));
-                        at = n; base = mine; restored = false; told = 0; keys.clear(); sent.clear();
+                        at = n; base = mine; restored = false; conflict = null; resetBlocks();
                         set("at." + hash(id), place);
                         remember(n, Markdown.title(doc.text()));
                         changed();
@@ -543,17 +697,26 @@ final class Core {
         } });
     }
 
-    /** Leaves the changes and shows the file as it is. */
-    void reload() {
+    synchronized void reload() { reload(turn); }
+
+    /** Discard only the edits that were present when the user chose to reload. */
+    void reload(final int requested) {
+        final int revision;
+        synchronized (this) { revision = edits; }
         io.execute(new Runnable() { @Override public void run() {
             Info i;
-            synchronized (Core.this) { if (at == null) return; i = at; }
+            synchronized (Core.this) { if (requested != turn || at == null) return; i = at; }
             try {
                 byte[] now = disk.read(i.id, 0);
+                checkText(now);
                 Info n = disk.info(i.id);
-                synchronized (Core.this) { byte[] mine = doc.bytes(); if (dirty) put(new File(dir, "before/" + hash(i.id) + ".mine"), mine); }
-                drop(unsaved(i.id));
-                show(new Info(i.id, i.name, i.path, n.modified, n.size, i.writable), now, false);
+                synchronized (Core.this) {
+                    if (requested != turn) return;
+                    if (revision != edits) { out.event("problem", Json.quote("The text changed while reloading. Your changes are still here.")); return; }
+                    if (dirty) put(new File(dir, "before/" + hash(i.id) + ".mine"), currentBytes());
+                    drop(unsaved(i.id));
+                    show(new Info(i.id, i.name, i.path, n.modified, n.size, i.writable), now, false);
+                }
             } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("This file could not be read: " + why(e))); }
         } });
     }
@@ -573,17 +736,25 @@ final class Core {
 
     private void look() {
         Info i;
+        Draft previous;
         synchronized (Core.this) { if (at == null) return; i = at; }
         try {
             Info n = disk.info(i.id);
             if (n.modified == i.modified && n.size == i.size && (n.modified != 0 || n.size > 1 << 20)) return;  // no time given: compare
             byte[] now = disk.read(i.id, 0);
+            checkText(now);
             synchronized (Core.this) {
                 if (at == null || !at.id.equals(i.id)) return;
-                if (base != null && Arrays.equals(now, base)) { at = new Info(i.id, i.name, i.path, n.modified, n.size, i.writable); return; }
-                if (dirty) { if (told != n.modified) { told = n.modified; out.event("conflict", "null"); } return; }
+                if (base != null && Arrays.equals(now, base)) { conflict = null; at = new Info(i.id, i.name, i.path, n.modified, n.size, i.writable); return; }
+                if (dirty) {
+                    String version = hash(now);
+                    if (!version.equals(conflict)) { conflict = version; out.event("conflict", "null"); }
+                    return;
+                }
+                previous = advance(); conflict = null;
                 doc = new Doc(now); base = now; at = new Info(i.id, i.name, i.path, n.modified, n.size, i.writable); renew();
             }
+            if (previous != null) previous.run();
             out.event("followed", "null");
         } catch (IOException | RuntimeException e) { /* gone for a moment, or for good: the text stays on the page */ }
     }
@@ -596,33 +767,47 @@ final class Core {
         synchronized (this) {
             walk = ++walks;
             first = byPath.isEmpty() || !get("folder").equals(id);
-            if (!get("folder").equals(id)) { notes = new ArrayList<>(); dirs = new ArrayList<>(); byPath.clear(); if (at != null) at = at(at, null); }
+            if (!get("folder").equals(id)) { notes = new ArrayList<>(); dirs = new ArrayList<>(); byPath.clear(); picturesChanged(); if (at != null) at = at(at, null); }
             set("folder", id); set("folder.name", name);
         }
         slow.execute(new Runnable() { @Override public void run() {
             try {
+                synchronized (Core.this) { if (walk != walks) return; }
                 load();
                 boolean same;
                 List<Info> all = disk.walk(id), md = new ArrayList<>(), in = new ArrayList<>();
-                for (Info i : all) if (i.path.endsWith("/")) in.add(i); else if (i.name.matches(NOTE)) md.add(i);
+                Set<String> current = new HashSet<>();
+                for (Info i : all) if (i.path.endsWith("/")) in.add(i); else if (EXTENSION.matcher(i.name).find()) {
+                    md.add(i);
+                    current.add(version(i));
+                }
                 Comparator<Info> by = order(); Collections.sort(md, by); Collections.sort(in, by);
                 synchronized (Core.this) {
                     if (walk != walks) return;
-                    same = same(notes, md) && all.size() == byPath.size();
-                    notes = md; dirs = in; byPath.clear();
+                    same = same(notes, md) && same(dirs, in) && all.size() == byPath.size();
+                    titles.keySet().retainAll(current);
+                    notes = md; dirs = in; byPath.clear(); picturesChanged();
                     for (Info i : all) byPath.put(i.path, i);
                 }
                 if (!same || first || md.isEmpty()) { adopt(); out.event("files", "null"); }
-                int n = 0;
+                int n = 0, last = 0, update = 60;
                 for (Info i : md) {
-                    String k = i.id + "\t" + i.modified;
+                    String k = version(i);
                     synchronized (Core.this) { if (walk != walks) return; if (titles.containsKey(k)) continue; }
                     String t = "";
-                    try { t = flat(Markdown.title(new Doc(whole(disk.read(i.id, 8192))).text())); } catch (IOException | RuntimeException e) { /* its name will do */ }
-                    synchronized (Core.this) { titles.put(k, t); }
-                    if (++n % 60 == 0) out.event("files", "null");
+                    try { t = flat(Markdown.title(Doc.decode(whole(disk.read(i.id, 8192))))); } catch (IOException | RuntimeException e) { /* retry on the next walk */ continue; }
+                    synchronized (Core.this) {
+                        if (walk != walks) return;
+                        if (byPath.get(i.path) != i) continue;
+                        titles.put(k, new Title(t));
+                    }
+                    // Each notification redraws the entire folder, so batch more as it fills up.
+                    if (++n == update) { out.event("files", "null"); last = n; update *= 2; }
                 }
-                if (n > 0) { out.event("files", "null"); try { store(md); } catch (IOException e) { /* they are read again next time */ } }
+                if (n > 0) {
+                    if (n != last) out.event("files", "null");
+                    try { store(md); } catch (IOException e) { /* they are read again next time */ }
+                }
             } catch (IOException | RuntimeException e) {
                 synchronized (Core.this) { if (walk != walks) return; if (e instanceof SecurityException) set("folder", ""); }  // anything else may pass
                 out.event("problem", Json.quote("The folder could not be read: " + why(e)));
@@ -632,7 +817,10 @@ final class Core {
 
     private static boolean same(List<Info> a, List<Info> b) {
         if (a.size() != b.size()) return false;
-        for (int i = 0; i < a.size(); i++) if (!a.get(i).id.equals(b.get(i).id) || a.get(i).modified != b.get(i).modified) return false;
+        for (int i = 0; i < a.size(); i++) {
+            Info x = a.get(i), y = b.get(i);
+            if (!x.id.equals(y.id) || !x.path.equals(y.path) || x.modified != y.modified || x.size != y.size) return false;
+        }
         return true;
     }
 
@@ -644,7 +832,7 @@ final class Core {
             try {
                 Info t = twin(i, b);
                 if (t == null) return;
-                synchronized (Core.this) { if (at == null || !at.id.equals(i.id)) return; at = at(at, t.path); }
+                synchronized (Core.this) { if (at == null || !at.id.equals(i.id)) return; at = at(at, t.path); picturesChanged(); }
                 out.event("files", "null");
             } catch (IOException | RuntimeException e) { /* it stays as it is */ }
         } });
@@ -659,17 +847,19 @@ final class Core {
     }
 
     private void load() {
+        if (loaded) return;  // the slow executor loads the on-disk index only at startup
+        loaded = true;
         byte[] b = take(new File(dir, "titles"));
         if (b == null) return;
         synchronized (this) {
             if (!titles.isEmpty()) return;
-            for (String l : new String(b, StandardCharsets.UTF_8).split("\n")) { int k = l.lastIndexOf('\t'); if (k > 0) titles.put(l.substring(0, k), l.substring(k + 1)); }
+            for (String l : new String(b, StandardCharsets.UTF_8).split("\n")) { int k = l.lastIndexOf('\t'); if (k > 0) titles.put(l.substring(0, k), new Title(l.substring(k + 1))); }
         }
     }
 
     private void store(List<Info> md) throws IOException {
         StringBuilder b = new StringBuilder();
-        synchronized (this) { for (Info i : md) { String k = i.id + "\t" + i.modified, t = titles.get(k); if (t != null) b.append(k).append('\t').append(t).append('\n'); } }
+        synchronized (this) { for (Info i : md) { String k = version(i); Title t = titles.get(k); if (t != null) b.append(k).append('\t').append(t.text).append('\n'); } }
         put(new File(dir, "titles"), b.toString().getBytes(StandardCharsets.UTF_8));
     }
 
@@ -687,7 +877,7 @@ final class Core {
 
     // ---- making, renaming and deleting, one after the other with saving
 
-    private static final String NOTE = "(?i).*\\.(md|markdown|mdown|mkd)";
+    private static final Pattern EXTENSION = Pattern.compile("(?i)\\.(md|markdown|mdown|mkd)$");
 
     /** What a file can be called everywhere. */
     static String clean(String s) {
@@ -705,13 +895,20 @@ final class Core {
     private Info known(String id) { for (Info i : notes) if (i.id.equals(id)) return i; return null; }
 
     private void put(Info i) {
+        picturesChanged();
+        forgetText(i.id);
         List<Info> l = new ArrayList<>(i.path.endsWith("/") ? dirs : notes);
         l.add(i); Collections.sort(l, order());
         if (i.path.endsWith("/")) dirs = l; else notes = l;
         byPath.put(i.path, i);
     }
 
-    private void take(Info i) { notes = new ArrayList<>(notes); notes.remove(i); byPath.remove(i.path); }
+    private void take(Info i) {
+        picturesChanged();
+        forgetText(i.id);
+        titles.remove(version(i));
+        notes = new ArrayList<>(notes); notes.remove(i); byPath.remove(i.path);
+    }
 
     /** The list is right at once; then the folder is read again, in case something else happened in it. */
     private void again() { out.event("files", "null"); String f = get("folder"); if (!f.isEmpty()) folder(f, get("folder.name")); }
@@ -724,7 +921,7 @@ final class Core {
                 synchronized (Core.this) {
                     tree = get("folder");
                     if (!in.isEmpty()) { Info d = byPath.get(in); if (d == null) throw new FileNotFoundException(); to = d.id; }
-                    if (!dir) name = name.replaceFirst("(?i)\\.(md|markdown|mdown|mkd)$", "");
+                    if (!dir) name = EXTENSION.matcher(name).replaceFirst("");
                     if (name.isEmpty()) { String n = dir ? "New folder" : "Untitled"; name = n; for (int k = 2; taken(in + name + (dir ? "" : ".md"), ""); k++) name = n + " " + k; }
                     if (!dir) name += ".md";
                     if (taken(in + name, "")) { out.event("problem", Json.quote("“" + name + "” is there already")); return; }
@@ -744,26 +941,29 @@ final class Core {
         io.execute(new Runnable() { @Override public void run() {
             try {
                 Info i;
-                String name = clean(wish), path, title;
+                String name = clean(wish), path;
+                Title title;
                 synchronized (Core.this) {
                     i = known(id);
                     if (i == null) throw new FileNotFoundException();
                     if (name.isEmpty()) return;
-                    if (!name.matches(NOTE)) name += i.name.substring(i.name.lastIndexOf('.'));
+                    if (!EXTENSION.matcher(name).find()) name += i.name.substring(i.name.lastIndexOf('.'));
                     path = up(i.path);
                     if (name.equals(i.name)) return;
                     if (taken(path + name, i.path)) { out.event("problem", Json.quote("“" + name + "” is there already")); return; }
-                    title = titles.get(i.id + "\t" + i.modified);
+                    title = titles.get(version(i));
                 }
                 Info n = disk.rename(id, name);
                 n = at(n, path + n.name);
                 List<String> old = new ArrayList<>(Collections.singletonList(id));
                 synchronized (Core.this) {
                     take(i); put(n);
-                    if (title != null) titles.put(n.id + "\t" + n.modified, title);
+                    if (title != null) titles.put(version(n), title);
                     if (at != null && one(at.id).equals(one(id))) { if (!at.id.equals(id)) old.add(at.id); at = n; } else if (at != null && i.path.equals(at.path)) at = at(at, null);  // it may have been opened alone, by another address
                     for (String o : old) if (!o.equals(n.id)) carry(o, n);
                 }
+                // Clear any previous occupant once, before moving either address of the note.
+                if (!old.contains(n.id)) out.made(n.id);
                 for (String o : old) if (!o.equals(n.id)) out.moved(o, n.id);
                 out.event("renamed", Json.quote(n.name));
                 again(); flush();
@@ -797,7 +997,7 @@ final class Core {
         io.execute(new Runnable() { @Override public void run() {
             try {
                 Info i;
-                byte[] b, mine = null;
+                byte[] mine = null, original = null;
                 boolean open;
                 String from;
                 synchronized (Core.this) {
@@ -806,18 +1006,38 @@ final class Core {
                     Info d = byPath.get(up(i.path));
                     from = i.path.replace('\n', ' ') + "\n" + get("folder") + "\n" + (d == null ? "" : d.id);
                     open = at != null && one(at.id).equals(one(id));
-                    if (open && dirty) mine = doc.bytes();
+                    if (open && dirty) { mine = currentBytes(); original = base; }
                 }
-                if (mine == null) mine = take(unsaved(id));
-                b = mine != null ? mine : disk.read(id, 0);
-                String key = "" + System.currentTimeMillis();
+                File draft = unsaved(id);
+                if (!open && draft.exists()) {
+                    mine = take(draft);
+                    if (mine == null) throw new IOException("the unsaved changes cannot be read");
+                }
+                byte[] b = disk.read(id, 0);
+                if (mine != null && !Arrays.equals(b, mine)) {
+                    // Undo can restore only one version. Keep both intact until the conflict is resolved.
+                    boolean unchanged = open ? Arrays.equals(original, b)
+                            : Arrays.equals(take(new File(draft.getPath() + ".base")), hash(b).getBytes(StandardCharsets.UTF_8));
+                    if (!unchanged) throw new IOException("the file also changed elsewhere. Open the note and resolve the changes first");
+                    checkSize(mine);
+                    b = mine;
+                }
+                long timestamp = System.currentTimeMillis();
+                while (new File(dir, "deleted/" + timestamp).exists()) timestamp++;
+                String key = "" + timestamp;
                 File f = new File(dir, "deleted/" + key);
                 put(new File(f.getPath() + ".name"), from.getBytes(StandardCharsets.UTF_8));
                 put(f, b);
                 disk.delete(id);
                 synchronized (Core.this) {
                     take(i); forget(id); drop(unsaved(id));
-                    if (open) { forget(at.id); drop(unsaved(at.id)); close(); }
+                    if (open) {
+                        // The deletion backup already contains this edit. Do not revive it if the name is reused.
+                        // Anything typed during deletion still needs its own recovery copy.
+                        if (pending != null && Arrays.equals(pending.text, b)) { pending.text = null; pending = null; }
+                        base = null;
+                        forget(at.id); drop(unsaved(at.id)); close();
+                    }
                 }
                 String[] all = new File(dir, "deleted").list();
                 if (all != null) { Arrays.sort(all); for (int k = 0; k < all.length - 40; k++) new File(dir, "deleted/" + all[k]).delete(); }  // the last twenty
@@ -864,14 +1084,31 @@ final class Core {
     // ---- words in the notes
 
     private volatile int looking;
-    private final LinkedHashMap<String, String> texts = new LinkedHashMap<>(64, .75f, true);  // read lately, so that the next letter finds at once
+    private static final int SEARCH_LIMIT = 1 << 20;
+    private final LinkedHashMap<String, SearchText> texts = new LinkedHashMap<>(64, .75f, true);
     private long held;
+
+    private static final class SearchText {
+        final String text, lower;
+        final long modified, size;
+        SearchText(Info i, String s) {
+            text = s; lower = s.toLowerCase(Locale.ROOT);
+            modified = i.modified; size = i.size;
+        }
+        int length() { return text.length() + (text == lower ? 0 : lower.length()); }
+    }
+
+    private void forgetText(String id) {  // under the Core lock
+        SearchText old = texts.remove(id);
+        if (old != null) held -= old.length();
+    }
 
     /** Notes whose text has these words, as they are found: address, path, title, the place, and what to look for there. An empty search only ends the one before. */
     void search(final String words, final int n) {
         looking = n;
         final String[] w = words.trim().toLowerCase(Locale.ROOT).split("\\s+");
         if (w[0].isEmpty()) return;
+        final String phrase = String.join(" ", w);
         slow.execute(new Runnable() { @Override public void run() {
             List<Info> all;
             synchronized (Core.this) { all = notes; }
@@ -880,9 +1117,10 @@ final class Core {
             int found = 0;
             for (Info i : all) {
                 if (looking != n) return;
-                String s;
+                SearchText s;
                 try { s = words(i); } catch (IOException | RuntimeException e) { continue; }
-                String[] c = cut(s, w);
+                if (s == null) continue;
+                String[] c = cut(s.text, s.lower, w, phrase);
                 if (c != null) {
                     String title;
                     synchronized (Core.this) { title = label(i); }
@@ -895,28 +1133,52 @@ final class Core {
         } });
     }
 
-    private String words(Info i) throws IOException {
-        String k = i.id + "\t" + i.modified, s = texts.get(k);  // only the slow thread is here
-        if (s != null && i.modified != 0) return s;
-        if (i.size > 1 << 20) return "";
-        s = new Doc(disk.read(i.id, 0)).text();
-        String was = texts.put(k, s);
-        held += s.length() - (was == null ? 0 : was.length());
-        for (Iterator<String> x = texts.values().iterator(); held > 6 << 20 && x.hasNext(); ) { held -= x.next().length(); x.remove(); }
+    private SearchText words(Info i) throws IOException {
+        if (i.size > SEARCH_LIMIT) return null;
+        synchronized (this) {
+            SearchText cached = texts.get(i.id);
+            if (cached != null && cached.modified == i.modified && cached.size == i.size) return cached;
+        }
+        // Providers may report a stale or unknown file size. Never index a truncated note.
+        byte[] bytes = disk.read(i.id, SEARCH_LIMIT + 1);
+        if (bytes.length > SEARCH_LIMIT) return null;
+        SearchText s = new SearchText(i, Doc.decode(bytes));
+        synchronized (this) {
+            if (byPath.get(i.path) != i) return null;  // replaced while reading
+            if (i.modified == 0) return s;
+            forgetText(i.id);
+            texts.put(i.id, s);
+            held += s.length();
+            for (Iterator<SearchText> x = texts.values().iterator(); (held > 6 << 20 || texts.size() > 20000) && x.hasNext(); ) {
+                held -= x.next().length(); x.remove();
+            }
+        }
         return s;
     }
 
     /** The place in a text where the words stand, together if they do somewhere; and the words to look for. Null if one of them is missing. */
     static String[] cut(String s, String[] w) {
-        String low = s.toLowerCase(Locale.ROOT), what = String.join(" ", w);
-        if (low.length() != s.length()) { low = s; }  // a few letters grow when they are made small
+        return cut(s, s.toLowerCase(Locale.ROOT), w, String.join(" ", w));
+    }
+
+    private static String[] cut(String s, String low, String[] w, String what) {
         int a = low.indexOf(what);
         if (a < 0) {
             what = w[0];
             for (String x : w) { if (low.indexOf(x) < 0) return null; if (x.length() > what.length()) what = x; }
             a = low.indexOf(what);
         }
-        int z = a + what.length(), from = Math.max(0, a - 36), to = Math.min(s.length(), z + 90);
+        int z = a + what.length();
+        if (low.length() != s.length()) {
+            // In the root locale capital dotted I becomes two characters. Map the hit back to the original.
+            int start = a, end = z;
+            for (int i = s.indexOf('\u0130'); i >= 0 && i < end; i = s.indexOf('\u0130', i + 1)) {
+                if (i < start) start--;
+                if (i + 1 < end) end--;
+            }
+            a = start; z = end;
+        }
+        int from = Math.max(0, a - 36), to = Math.min(s.length(), z + 90);
         while (from > 0 && from < a && !Character.isWhitespace(s.charAt(from - 1))) from++;
         while (to < s.length() && to > z && !Character.isWhitespace(s.charAt(to))) to--;
         return new String[]{(from > 0 ? "… " : "") + Markdown.escape(plainly(s.substring(from, a))) + "<mark>" + Markdown.escape(s.substring(a, z)) + "</mark>" + Markdown.escape(plainly(s.substring(z, to))) + (to < s.length() ? " …" : ""), s.substring(a, z)};

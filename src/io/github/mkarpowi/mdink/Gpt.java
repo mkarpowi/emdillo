@@ -3,6 +3,7 @@ package io.github.mkarpowi.mdink;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -19,6 +20,7 @@ import java.util.Map;
  */
 final class Gpt implements Talk.Mind {
     private static final int MOST = 300000;
+    private static final int MAX_EVENT = 8000000, MAX_ANSWER = 1000000;
     private final Account account;
     private final File dir;
     private final List<String[]> models = new ArrayList<>();  // slug, name, whether it can answer quickly, whether it can think longer
@@ -62,14 +64,31 @@ final class Gpt implements Talk.Mind {
     }
 
     /** Another account may have other models, and has nothing to do with what was said to this one. */
-    void forget() { synchronized (models) { era++; models.clear(); } synchronized (this) { open.clear(); doc = ""; File[] l = dir.listFiles(); if (l != null) for (File f : l) f.delete(); } }
+    void forget() {
+        synchronized (models) { era++; models.clear(); }
+        HttpURLConnection c;
+        synchronized (this) {
+            c = cancel();
+            open.clear(); doc = "";
+            File[] l = dir.listFiles();
+            if (l != null) for (File f : l) f.delete();
+        }
+        if (c != null) c.disconnect();
+    }
 
     /** The document has another address now; what was said about it stays with it. */
-    synchronized void moved(String old, String now) { if (old.equals(doc)) doc = now; new File(dir, now).delete(); new File(dir, old).renameTo(new File(dir, now)); }
+    synchronized void moved(String old, String now) {
+        if (old.equals(doc)) doc = now;
+        // A second address without history must leave the conversation moved by the first one intact.
+        File previous = new File(dir, old);
+        if (previous.isFile()) previous.renameTo(new File(dir, now));
+    }
 
     @Override public synchronized void fresh(String doc) { if (doc.equals(this.doc)) open.clear(); new File(dir, doc).delete(); }
 
-    @Override public void stop() { HttpURLConnection c; synchronized (this) { turn++; c = line; line = null; } if (c != null) c.disconnect(); }
+    private synchronized HttpURLConnection cancel() { turn++; HttpURLConnection c = line; line = null; return c; }
+
+    @Override public void stop() { HttpURLConnection c = cancel(); if (c != null) c.disconnect(); }
 
     @Override public void ask(final Talk.Question q, final Talk.Ear ear) {
         final int n;
@@ -133,6 +152,23 @@ final class Gpt implements Talk.Mind {
 
     private static Json.Raw said(String who, String what) { return Json.raw(Json.of("role", who, "content", what)); }
 
+    private static IOException tooLong() { return new IOException("ChatGPT sent too much text. Try a smaller passage"); }
+
+    /** Enforce the limit before readLine() can accumulate an unbounded line. */
+    private static final class Events extends InputStreamReader {
+        private int length;
+        Events(InputStream in) { super(in, StandardCharsets.UTF_8); }
+
+        @Override public int read(char[] b, int start, int count) throws IOException {
+            int n = super.read(b, start, count);
+            for (int i = start; i < start + n; i++) {
+                if (b[i] == '\r' || b[i] == '\n') length = 0;
+                else if (++length > MAX_EVENT) throw tooLong();
+            }
+            return n;
+        }
+    }
+
     /** Reads the answer as it comes. Null if it was given up. */
     private String stream(String body, String key, int id, Talk.Ear ear, int n) throws IOException {
         HttpURLConnection c = Account.open(account.api + "/responses", key);
@@ -147,17 +183,27 @@ final class Gpt implements Talk.Mind {
             try (OutputStream o = c.getOutputStream()) { o.write(b); }
             Account.well(c);
             StringBuilder all = new StringBuilder(), data = new StringBuilder();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+            try (BufferedReader r = new BufferedReader(new Events(c.getInputStream()))) {
                 for (String l; (l = r.readLine()) != null; ) {
-                    if (l.startsWith("data:")) { data.append(data.length() > 0 ? "\n" : "").append(l.substring(l.startsWith("data: ") ? 6 : 5)); continue; }
+                    if (l.startsWith("data:")) {
+                        if (l.length() > MAX_EVENT - data.length()) throw tooLong();
+                        data.append(data.length() > 0 ? "\n" : "").append(l, l.startsWith("data: ") ? 6 : 5, l.length());
+                        continue;
+                    }
                     if (!l.isEmpty() || data.length() == 0) continue;
                     String s = data.toString();
                     data.setLength(0);
                     if (s.equals("[DONE]")) continue;
                     Map<String, Object> m = Json.read(s);
                     String type = String.valueOf(m.get("type"));
-                    if (type.equals("response.output_text.delta")) { synchronized (this) { if (n != turn) return null; } all.append(m.get("delta")); ear.hear(id, String.valueOf(m.get("delta"))); }
-                    else if (type.equals("response.refusal.delta")) { all.append(m.get("delta")); ear.hear(id, String.valueOf(m.get("delta"))); }
+                    if (type.equals("response.output_text.delta") || type.equals("response.refusal.delta")) {
+                        synchronized (this) { if (n != turn) return null; }
+                        if (!(m.get("delta") instanceof String)) throw new IOException("Invalid response");
+                        String piece = (String) m.get("delta");
+                        if (piece.length() > MAX_ANSWER - all.length()) throw tooLong();
+                        all.append(piece);
+                        ear.hear(id, piece);
+                    }
                     else if (type.equals("response.completed")) return all.toString();
                     else if (type.equals("response.incomplete")) throw new IOException("ChatGPT stopped before the end; your text is as it was");
                     else if (type.equals("response.failed") || type.equals("error")) {

@@ -1,5 +1,5 @@
 // What the review of 0.4.1 found on the page: writing, the list of files, the panel.
-var B2=document.body.classList;function saying(){return id('say').hidden?'':id('say').textContent}function sayTap(n){id('say').querySelectorAll('button')[n||0].click();tick()}function src(){return App.source(0,-1)}
+var B2=document.body.classList;function saying(){return id('say').hidden?'':id('say').textContent}function sayTap(n){id('say').querySelectorAll('button')[n||0].click();tick()}function src(){return App.source(doc.turn,0,-1)}
 function rowOf(s){return id('list').children.filter(function(e){return e.querySelectorAll('.tt').length&&e.querySelectorAll('.tt')[0].textContent===s})[0]}function titles(){return id('list').querySelectorAll('.tt').map(function(e){return e.textContent}).join(',')}
 function menuOf(s,what){rowOf(s).querySelectorAll('.mo')[0].click();id('box').querySelectorAll('button').filter(function(e){return e.textContent===what})[0].click();tick()}function seek1(s){id('q').value=s;id('q').fire('input');tick()}
 function note(n,s,at,off){rpc('write',n,s);App.open(rpc('path',n));tick();write(true);if(at)tap(piece1(at),at,off)}function wide1(w,h){window.innerWidth=w;window.innerHeight=h;wfire('resize');tick()}
@@ -27,7 +27,7 @@ rpc('write','p.md','[![Video](https://i.example/0.jpg)](https://v.example/watch)
 // old line endings
 note('mac.md','# T\r\rFirst para.\r\rLast para.\r','First para');area().setSelectionRange(11,11);key('Enter');typ('New one.');leave();ok('a new paragraph in a file with lone CRs',page().children.length===4,shown());tap(piece1('Last para'),'Last');ok('and a tap opens what was tapped',area().value==='Last para.',area().value);save();tick();ok('saved with its own line ends',file()==='# T\r\rFirst para.\r\rNew one.\r\rLast para.\r',file());
 // words typed while another document is on its way
-rpc('write','a.md','# A\n\nSame.\n');rpc('write','b2.md','# A\n\nSame.\n');App.open(rpc('path','a.md'));tick();write(true);tap(piece1('Same'),'Same');App.open(rpc('path','b2.md'));typ('LATE ');sync();ok('they do not get into it',src()==='# A\n\nSame.\n'&&area(),src());pump();tick();ok('it is there, and they can be copied',doc.name==='b2.md'&&!area()&&/came too late/.test(saying()),saying());rpc('asked');sayTap();ok('all of them',rpc('asked')==='copy LATE Same.');ok('nothing is changed',!doc.dirty);
+rpc('write','a.md','# A\n\nSame.\n');rpc('write','b2.md','# A\n\nSame.\n');App.open(rpc('path','a.md'));tick();write(true);tap(piece1('Same'),'Same');App.open(rpc('path','b2.md'));typ('LATE ');sync();ok('a stale editor cannot read the next note',src()===null&&area(),src());pump();tick();ok('it is there, and they can be copied',doc.name==='b2.md'&&!area()&&/came too late/.test(saying()),saying());rpc('asked');sayTap();ok('all of them',rpc('asked')==='copy LATE Same.');ok('nothing is changed',!doc.dirty&&src()==='# A\n\nSame.\n');
 write(true);tap(piece1('Same'),'Same');App.open(rpc('path','a.md'));area().setSelectionRange(2,2);key('Enter');ok('Enter in that moment loses nothing',area()&&area().value==='Same.',area()&&area().value);pump();tick();App.save(false);tick();ok('neither file has a word of it',src()==='# A\n\nSame.\n');
 App.open(rpc('path','a.md'));tick();write(true);tap(piece1('Same'),'Same');typ('X ');leave();tap(piece1('Same'),'Same');typ('MEANWHILE ');rpc('saveAs','copy.md');pump();tick();ok('saved as a copy: what was typed meanwhile goes along',doc.name==='copy.md'&&/MEANWHILE/.test(src()),doc.name+src());App.save(false);tick();
 // the panel beside the text
@@ -37,3 +37,26 @@ var many='',k;for(k=0;k<60;k++)many+='- item '+k+'\n';rpc('write','long.md','# L
 function big(){return page().children.filter(function(c){return c.querySelectorAll('li').length||c.querySelectorAll('textarea').length})[0]}function yOf(n){return Math.round(big().getBoundingClientRect().top+n*32)}
 [5,20,58].forEach(function(n){leave();window.scrollTo(0,0);window.scrollTo(0,yOf(n)-300);var y0=yOf(n);tap(piece1('item '+n),'item '+n,3);ok('a tap on item '+n+' of a long list leaves it where it is',Math.abs(yOf(n)-y0)<40&&/item/.test(area().value.split('\n')[n]),[y0,yOf(n)])});
 window.scrollTo(0,window.pageYOffset+yOf(58)-600);wide1(400,450);ok('the keyboard comes: the caret stays in sight',yOf(58)>60&&yOf(58)<400,yOf(58));H1.height=h0;leave();wide1(1200,800);
+// A change on disk just before the typing timer fires must not silently throw away the draft.
+note('race.md','Original.\n','Original');typ('Unsynced ');rpc('write','race.md','A different paragraph.\n');rpc('check');pump();
+var draft1=area(),savedCalls=0,nativeSave=App.save;App.save=function(){savedCalls++};
+ok('Back is consumed and Android knows the edit needs attention',goBack()&&area()===draft1&&window.on('leaving')===false);
+key('Escape');key('s',{ctrlKey:true});key('/',{ctrlKey:true});go(rpc('path','a.md'));tick();
+ok('failed edit survives repeated attempts to leave or save',draft1&&area()===draft1&&area().value==='Unsynced Original.'&&savedCalls===0&&doc.name==='race.md'&&src()==='A different paragraph.\n',saying());
+ok('copy or explicitly discard',/Copy.*Discard edit/.test(saying()),saying());rpc('asked');sayTap(0);ok('the copy includes the last keystrokes',rpc('asked')==='copy Unsynced Original.');
+key('Escape');sayTap(1);ok('discarding the edit leaves the external version',!area()&&shown()==='A different paragraph.'&&src()===file(),shown());
+ok('safe to leave after resolving it',window.on('leaving')===true);
+window.on('conflict');var oldKeep=id('say').querySelectorAll('button')[0];App.open(rpc('path','race.md'));tick();oldKeep.click();
+ok('a stale question cannot save even the same file reopened',savedCalls===0);App.save=nativeSave;
+// Only retain HTML for live blocks, even when identical pieces move into and out of view.
+note('repeats.md','Repeat.\n\nMiddle.\n\nRepeat.\n','Middle');
+for(var editNo=0;editNo<16;editNo++){area().value=editNo===15?'Repeat.':'Middle '+editNo;area().fire('input');sync()}
+ok('a long edit keeps only current HTML and keeps focus',Object.keys(html).length===doc.blocks.length&&ACTIVE===area(),Object.keys(html));leave();same('three repeated blocks');back(true);same('undo after repeated blocks');back(false);same('redo after repeated blocks');
+// A delayed print request must never pick up the next note.
+rpc('asked');print1();App.open(rpc('path','race.md'));pump();tick();ok('printing is cancelled on switch',!/print /.test(rpc('asked')));
+// While the new page is in flight, commands still belong to the old page.
+write(true);App.open(rpc('path','b2.md'));tap(piece1('different'),'different');ok('a stale tap does not open the next file in the editor',!area());
+begin();ok('a stale command cannot start Talk about the next note',!talk);tick();
+rpc('in','me@example.com');tick();begin();tick();rpc('told');
+App.open(rpc('path','race.md'));ask1('late question');id('m-n').click();
+ok('a late question stays here and does not reset or send to another conversation',talk&&!talk.open&&id('k-q').value==='late question'&&!/ask |fresh /.test(rpc('told')));tick();

@@ -1,5 +1,5 @@
 var TEXT='# Title\n\nThe *first* paragraph, with $x$.\n\n- one\n- two\n\nLast one.\n';rpc('write','n.md',TEXT);rpc('write','m.md','# Other\n');rpc('folder');App.open(rpc('path','n.md'));tick();
-function views(){return page().children.filter(function(e){return e.classList.contains('view')})}function saying(){return id('say').textContent}function told(){return rpc('told')}function src(){return App.source(0,-1)}
+function views(){return page().children.filter(function(e){return e.classList.contains('view')})}function saying(){return id('say').textContent}function told(){return rpc('told')}function src(){return App.source(doc.turn,0,-1)}
 function asks(s){id('k-q').value=s;id('k-q').fire('input');id('k-q').fire('keydown',{key:'Enter'});tick()}function hot(e){return !e.hidden&&!e.disabled}
 // connecting
 ok('Talk is offered',!has('alone')&&id('m-o').value==='');id('b-talk').click();tick();ok('not signed in yet: it says what it takes',!id('talk').hidden&&!id('k-join').hidden&&id('k-in').hidden&&id('k-use').hidden&&/Plus or Pro/.test(id('k-join').textContent)&&!/Termux|Claude/.test(id('k-join').textContent)&&id('k-other').hidden,id('k-join').textContent);ok('nothing is asked before',!/ask/.test(told())&&!/signIn/.test(rpc('asked')));

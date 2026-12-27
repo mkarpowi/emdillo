@@ -1,6 +1,6 @@
 // What the review of 0.4.1 found in Talk, by hand and by voice.
 var TEXT='# Title\n\nThe *first* paragraph, with $x$.\n\n- one\n- two\n\nLast one.\n';rpc('write','n.md',TEXT);rpc('folder');App.open(rpc('path','n.md'));tick();rpc('in','me@example.com');tick();
-function saying(){return id('say').hidden?'':id('say').textContent}function told(){return rpc('told')}function src(){return App.source(0,-1)}function asks(s){id('k-q').value=s;id('k-q').fire('input');id('k-q').fire('keydown',{key:'Enter'});tick()}function talks(){id('b-talk').click();tick()}
+function saying(){return id('say').hidden?'':id('say').textContent}function told(){return rpc('told')}function src(){return App.source(doc.turn,0,-1)}function asks(s){id('k-q').value=s;id('k-q').fire('input');id('k-q').fire('keydown',{key:'Enter'});tick()}function talks(){id('b-talk').click();tick()}
 function lasts(){return told().split('\n').pop().replace(/^.*\| ?/,'')}function box(){return id('k-q').value}
 // a question that was not answered is not lost
 talks();asks('fail');ok('no answer: the question is in the box again',box()==='fail'&&id('k-r').textContent==='no credit',box());asks('louder slowly');asks('and more');id('k-go').click();tick();ok('stopped: both of them',box()==='louder slowly\nand more',box());rpc('out','');asks('a long wish');ok('signed out meanwhile',box()==='a long wish'&&!id('k-join').hidden,box());rpc('in','me@example.com');tick();ok('and still there after signing in',box()==='a long wish',box());end(false);

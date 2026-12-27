@@ -81,6 +81,13 @@ public class TalkTest {
         x = Talk.read("<mdink-old>sat</mdink-old><mdink-new>lay</mdink-new>", base, true); ok("words that occur twice are not guessed at", "sat".equals(x.lost) && x.text == null, x.text);
         x = Talk.read("<mdink-old>The cat</mdink-old><mdink-new>A</mdink-new><mdink-old>cat sat</mdink-old><mdink-new>B</mdink-new>", base, true); ok("nor places that overlap", x.lost != null && x.text == null, x.text);
         x = Talk.read("<mdink-old>The cat  sat.\nThe dog</mdink-old><mdink-new>They</mdink-new>", base, true); ok("spaces and line breaks may be copied loosely", "\n# One\n\nThey sat.\n\nEnd.\n".equals(x.text), x.text);
+        String oldWords = String.join("\n", Collections.nCopies(12000, "word"));
+        String inside = oldWords.replace("\n", "   "), prefix = "Start \n\n   ";
+        int[] found = Talk.place(prefix + inside + "\nend", oldWords);
+        ok("a long quotation with loose spacing keeps its exact offsets", Arrays.equals(found, new int[]{prefix.length(), prefix.length() + inside.length()}), Arrays.toString(found));
+        ok("overlapping loose matches are still ambiguous", Talk.place("a   a  a", "a a") == null, "");
+        String many = String.join("", Collections.nCopies(16000, "\n"));
+        ok("thousands of added blank lines can be previewed", !Talk.parts(passage("start"), many + "new").isEmpty(), "");
         x = Talk.read("<mdink-old>The dog sat.</mdink-old><mdink-new></mdink-new>", base, true); ok("a paragraph goes without a hole", "\n# One\n\nThe cat sat.\n\nEnd.\n".equals(x.text), x.text);
         x = Talk.read("<mdink-old>End.</mdink-old><mdink-new></mdink-new>", base, true); ok("the last one too", "\n# One\n\nThe cat sat.\n\nThe dog sat.\n".equals(x.text), x.text);
         x = Talk.read("<mdink-old>The dog sat.</mdink-old><mdink-new></mdink-new><mdink-old>End.</mdink-old><mdink-new></mdink-new>", base, true); ok("the last two", "\n# One\n\nThe cat sat.\n".equals(x.text), x.text);
@@ -105,6 +112,21 @@ public class TalkTest {
         List<Voices.One> l = Arrays.asList(one("pl", "pl-PL", 400, false), one("us-net", "en-US", 500, true), one("us-low", "en-US", 300, false), one("us", "en-US", 400, false), one("en-US-language", "en-US", 400, false), one("gb", "en-GB", 400, false), one("plain", "en", 400, false), new Voices.One("old", new Locale("eng", "USA"), 100, false));
         String r = Voices.list(l, Locale.forLanguageTag("en-GB")); ok("the voices of one language: its own country first, the internet last", r.replace("\", \"", "\",\"").replace("], [", "],[").equals("[[\"gb\",\"United Kingdom 1\"],[\"us\",\"United States 1\"],[\"us-low\",\"United States 2\"],[\"old\",\"United States 3\"],[\"us-net\",\"United States 4, uses the internet\"],[\"plain\",\"Voice 1\"]]"), r);
         ok("none", Voices.list(l, Locale.forLanguageTag("de-DE")).equals("[]"), "");
+        String word = String.join("", Collections.nCopies(1000, "a"));
+        String text = word + "! More " + word;
+        ok("a complete sentence before a word break", Voices.until(text, 0) == 1001, "");
+        ok("a word break when no sentence fits", Voices.until(word + " " + word, 0) == 1000, "");
+        ok("a full chunk with no spaces", Voices.until(word + word, 0) == 1500, "");
+        text = word + word.substring(0, 499) + "🙂" + String.join("", Collections.nCopies(4000, word));
+        int at = 0, count = 0;
+        while (at < text.length()) {
+            int end = Voices.until(text, at);
+            if (end <= at || end - at > 1500 || Character.isHighSurrogate(text.charAt(end - 1))) break;
+            at = end;
+            count++;
+        }
+        ok("a long note can be read in bounded chunks without cutting an emoji in two", at == text.length() && count < 2700, at);
+        ok("nothing left to say", Voices.until(text, at) == at, at);
     }
 
     public static void main(String[] a) throws Exception { compare(); document(); seen(); answers(); voices(); System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0); }

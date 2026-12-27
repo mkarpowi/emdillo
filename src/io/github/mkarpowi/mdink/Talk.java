@@ -58,15 +58,17 @@ final class Talk {
 
     private final Ear ear = new Ear() {
         @Override public void hear(int n, String piece) {
+            String s;
             synchronized (Talk.this) {
                 if (!open || n != id) return;  // of a question that was given up
                 reply.append(piece);
                 if (System.nanoTime() - shown < 80000000L) return;
+                s = state(false, "", "", null);
             }
-            tell(false, "", "");
+            out.event("talk", s);
         }
-        @Override public void again(int n) { synchronized (Talk.this) { if (!open || n != id) return; if (!again) { told = null; reply.setLength(0); send(asked); return; } } Talk.this.done("That did not work. Ask again", ""); }
-        @Override public void done(int n, String why, String kind) { synchronized (Talk.this) { if (!open || n != id) return; } Talk.this.done(why, kind); }
+        @Override public void again(int n) { synchronized (Talk.this) { if (!open || n != id) return; if (!again) { told = null; reply.setLength(0); send(asked); return; } } Talk.this.done(n, "That did not work. Ask again", ""); }
+        @Override public void done(int n, String why, String kind) { Talk.this.done(n, why, kind); }
     };
 
     /** A document's conversation is found by this, which says nothing about its name or place. */
@@ -79,19 +81,23 @@ final class Talk {
     }
 
     /** The next question about the open document begins a new conversation. */
-    synchronized boolean fresh() {
-        Core.Passage x = core.passage(-1, -1);
-        if (x == null || open) return false;
-        mind.fresh(key(x.id)); told = null;
-        if (x.id.equals(keptOf)) kept = null;
+    boolean fresh() { return fresh(core.turn()); }
+
+    synchronized boolean fresh(int requested) {
+        String doc = core.talkId(requested);
+        if (doc == null || open) return false;
+        mind.fresh(key(doc)); told = null;
+        if (doc.equals(keptOf)) kept = null;
         return true;
     }
 
     // ---- the conversation
 
     /** Lines a to z, or everything if a is below 0. The answer says which lines it is: whole pieces. */
-    synchronized String begin(int a, int z) {
-        Core.Passage x = core.passage(a, z);
+    String begin(int a, int z) { return begin(core.turn(), a, z); }
+
+    synchronized String begin(int requested, int a, int z) {
+        Core.Passage x = core.passage(requested, a, z);
         if (x == null) return Json.of("no", "This file can only be read");
         p = x; base = now = x.text; focus = part = ""; told = null; open = false; id++; reply.setLength(0); had.clear();
         return Json.of("a", p.a, "z", p.z, "linked", mind.ready());
@@ -99,8 +105,10 @@ final class Talk {
 
     /** who: the model and how it answers, as "gpt-9|careful". focus: the words that they have highlighted just now, if any, and the part of the text
      *  where these stand. The answer is the number that the reply will carry. */
-    synchronized String ask(String text, String who, String focus, String part) {
-        if (p == null || open) return Json.of("no", "One moment");
+    String ask(String text, String who, String focus, String part) { return ask(core.turn(), text, who, focus, part); }
+
+    synchronized String ask(int requested, String text, String who, String focus, String part) {
+        if (p == null || open || requested != p.turn || !p.id.equals(core.talkId(requested)) || part == null) return Json.of("no", "One moment");
         if (!who.equals(agent)) { agent = who; told = null; }
         this.focus = focus.trim(); this.part = part.trim(); open = true; again = false; asked = text; base = now; reply.setLength(0); had.clear(); id++;
         send(text);
@@ -134,10 +142,11 @@ final class Talk {
         return b.append(text).toString();
     }
 
-    private void done(String why, String kind) {
+    private void done(int n, String why, String kind) {
+        String s;
         synchronized (this) {
-            if (!open) return;
-            Answer x = read(reply.toString(), base, true);
+            if (!open || n != id) return;
+            Answer x = why.isEmpty() ? read(reply.toString(), base, true) : new Answer();
             if (why.isEmpty() && x.lost != null && !again) {  // it did not copy the old words well: once more, by itself
                 again = true; reply.setLength(0); told = now = base; focus = part = "";
                 send("These words of yours are not in the passage exactly once, so nothing has been changed yet:\n<not-found>\n" + x.lost + "\n</not-found>\nSend the whole change again, with the old words copied exactly as they stand in the passage.");
@@ -148,15 +157,16 @@ final class Talk {
             now = !why.isEmpty() || x.text == null ? base : x.text;
             told = why.isEmpty() ? now : null;
             open = false;
+            s = state(true, why, kind, x);
         }
-        tell(true, why, kind);
+        out.event("talk", s);
     }
 
     /** Stops an answer that is on its way. The text is as it was before the question. */
     String hush() {
         synchronized (this) { id++; if (open) { open = false; now = base; } else if (p != null && !now.equals(p.text)) { kept = false; keptOf = p.id; } told = null; had.clear(); }  // what was on its way to the page may not have arrived
         mind.stop();
-        return state(true, "Stopped.", "");
+        return state(true, "Stopped.", "", null);
     }
 
     /** Puts the new text into the document. */
@@ -174,21 +184,22 @@ final class Talk {
     synchronized String where() {
         if (p == null) return Json.of("no", "");
         Core.Passage x = core.find(p);
-        if (x == null && !open && now.equals(p.text) && p.whole) { x = core.passage(-1, -1); if (x != null) base = now = x.text; }
+        if (x == null && !open && now.equals(p.text) && p.whole) {
+            Core.Passage current = core.passage(-1, -1);
+            if (current != null && p.id.equals(current.id)) { x = current; base = now = x.text; }
+        }
         if (x == null) return Json.of("no", "The file was changed by something else, and this passage with it");
         p = x; had.clear();
-        return state(!open, "", "");
+        return state(!open, "", "", null);
     }
 
     // ---- what the page shows
 
-    private void tell(boolean end, String why, String kind) { String s = state(end, why, kind); if (s != null) out.event("talk", s); }
-
-    private synchronized String state(boolean end, String why, String kind) {
+    private synchronized String state(boolean end, String why, String kind, Answer x) {
         if (p == null) return Json.of("no", "");
         String say = "", t = now;
-        if (reply.length() > 0) {
-            Answer x = read(reply.toString(), base, end);
+        if (reply.length() > 0 && why.isEmpty()) {
+            if (x == null) x = read(reply.toString(), base, end);
             say = x.say;
             if (!end && x.text != null) t = x.text;
         }
@@ -197,8 +208,9 @@ final class Talk {
         Map<String, String> has = new HashMap<>();
         for (Part q : parts(p, t)) {
             String k = q.a + "," + q.z;
-            has.put(k, q.kind + q.html);
-            l.add(Json.raw(Json.list(Arrays.asList(q.a, q.z, q.kind, (q.kind + q.html).equals(had.get(k)) ? null : q.html))));
+            String rendered = q.kind + q.html;
+            has.put(k, rendered);
+            l.add(Json.raw(Json.list(Arrays.asList(q.a, q.z, q.kind, rendered.equals(had.get(k)) ? null : q.html))));
         }
         had = has;
         return Json.of("id", id, "v", ++turn, "say", why.isEmpty() ? say : why, "bad", !why.isEmpty(), "kind", kind, "done", end, "changed", !t.equals(p.text), "a", p.a, "z", p.z, "parts", Json.raw(Json.list(l)));
@@ -211,6 +223,7 @@ final class Talk {
 
     /** The pieces of the page that are different now, each with its old and new words; or a place between two pieces, where z is a - 1. */
     static List<Part> parts(Core.Passage p, String text) {
+        if (p.text.equals(text)) return java.util.Collections.emptyList();
         String[] o = p.text.split("\n", -1), n = text.split("\n", -1);
         List<int[]> hs = new ArrayList<>();
         for (int[] h : Diff.places(o, n, 1500)) {
@@ -256,7 +269,16 @@ final class Talk {
         return b.toString();
     }
 
-    private static String trim(String s) { return s.replaceAll("^(?:[ \\t]*\\n)+", "").replaceAll("\\s+$", ""); }
+    private static String trim(String s) {
+        int a = 0, z = s.length();
+        for (int i = 0; i < z; i++) {
+            char c = s.charAt(i);
+            if (c == '\n') a = i + 1;
+            else if (c != ' ' && c != '\t') break;
+        }
+        while (z > a && Character.isWhitespace(s.charAt(z - 1))) z--;
+        return s.substring(a, z);
+    }
 
     // ---- the answer
 
@@ -316,8 +338,10 @@ final class Talk {
             String t = full.replace("\r\n", "\n").replaceAll("^\\n+", ""), was = base.substring(a, z);
             if (!fullOpen) t = t.replaceAll("\\n+$", "");
             else {  // what has not been reached yet stands as it is
-                String[] old = Diff.words(was);
-                int k = old.length > 40000 ? -1 : Diff.reach(old, Diff.words(t), 1200);
+                String[] old = Diff.words(was, 40000);
+                if (old == null) return x;
+                String[] incoming = Diff.words(t, old.length + 1200);
+                int k = incoming == null ? -1 : Diff.reach(old, incoming, 1200);
                 if (k < 0) return x;
                 StringBuilder b = new StringBuilder(t);
                 for (int i = k; i < old.length; i++) b.append(old[i]);
@@ -356,16 +380,25 @@ final class Talk {
         return x;
     }
 
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+
     /** Where words stand in a text, if they do so exactly once; spaces and line breaks may have been copied loosely. */
     static int[] place(String base, String old) {
         if (old.trim().isEmpty()) return base.trim().isEmpty() ? new int[]{0, base.length()} : null;
         int i = base.indexOf(old);
         if (i >= 0) return base.indexOf(old, i + 1) < 0 ? new int[]{i, i + old.length()} : null;
-        StringBuilder b = new StringBuilder();
-        for (String w : old.trim().split("\\s+")) b.append(b.length() > 0 ? "\\s+" : "").append(Pattern.quote(w));
-        Matcher m = Pattern.compile(b.toString()).matcher(base);
-        if (!m.find()) return null;
-        int[] f = {m.start(), m.end()};
-        return m.find(f[0] + 1) ? null : f;
+        // A regex compiled from thousands of words can overflow the stack. Match once
+        // with spaces folded, then recover the original offsets of that unique match.
+        String folded = SPACES.matcher(base).replaceAll(" "), needle = SPACES.matcher(old.trim()).replaceAll(" ");
+        int a = folded.indexOf(needle);
+        if (a < 0 || folded.indexOf(needle, a + 1) >= 0) return null;
+        int z = a + needle.length();
+        Matcher m = SPACES.matcher(base);
+        while (m.find() && m.start() < z) {
+            int extra = m.end() - m.start() - 1;
+            if (m.start() < a) a += extra;
+            z += extra;
+        }
+        return new int[]{a, z};
     }
 }

@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,6 +51,7 @@ final class Account {
     long patience = 60000;  // while Inkwell is behind the browser, Android may keep it off the network
     private final File file;
     private final Map<String, String> kept = new HashMap<>();  // host, client, sub, email, id, access, until, refresh
+    private boolean renewalPending; // a rotated key has replaced the one on disk
     private ServerSocket door;
     private int era, tries;  // which sign-in the keys belong to, and which attempt at one is the last: what comes late from an earlier one is thrown away
     private volatile Map<String, Object> signs;  // the keys that OpenAI signs with, fetched while the user is in the browser
@@ -68,15 +70,18 @@ final class Account {
     /** Who is signed in, or was the last time. */
     String email() { return get("email"); }
 
-    private synchronized void save() throws IOException {
+    private synchronized void save(Map<String, String> values) throws IOException {
         StringBuilder b = new StringBuilder("{");
-        for (Map.Entry<String, String> e : kept.entrySet()) if (!e.getValue().isEmpty()) b.append(b.length() > 1 ? "," : "").append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
+        for (Map.Entry<String, String> e : values.entrySet()) if (!e.getValue().isEmpty()) b.append(b.length() > 1 ? "," : "").append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
         file.getParentFile().mkdirs();
         File f = new File(file.getPath() + ".new");
         f.delete();
-        if (!f.createNewFile() || !f.setReadable(false, false) || !f.setReadable(true, true)) throw new IOException("The account could not be kept");
-        try (FileOutputStream o = new FileOutputStream(f)) { o.write(b.append('}').toString().getBytes(StandardCharsets.UTF_8)); o.getFD().sync(); }
-        if (!f.renameTo(file)) throw new IOException("The account could not be kept");
+        if (!f.createNewFile()) throw new IOException("The account could not be kept");
+        try {
+            if (!f.setReadable(false, false) || !f.setReadable(true, true)) throw new IOException("The account could not be kept");
+            try (FileOutputStream o = new FileOutputStream(f)) { o.write(b.append('}').toString().getBytes(StandardCharsets.UTF_8)); o.getFD().sync(); }
+            if (!f.renameTo(file)) throw new IOException("The account could not be kept");
+        } finally { f.delete(); }
     }
 
     // ---- signing in
@@ -87,7 +92,7 @@ final class Account {
     /** Waits for the browser, and gives the address to open in it. other: not the account of the last time. */
     String begin(boolean other, final After after) throws IOException {
         cancel();
-        if (get("host").isEmpty()) synchronized (this) { kept.put("host", "urn:uuid:" + UUID.randomUUID()); save(); }
+        if (get("host").isEmpty()) synchronized (this) { kept.put("host", "urn:uuid:" + UUID.randomUUID()); save(kept); }
         final ServerSocket s = new ServerSocket(0, 5, InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
         final int mine;
         synchronized (this) { door = s; mine = tries; }
@@ -112,9 +117,10 @@ final class Account {
                 synchronized (Account.this) {
                     late = mine != tries;
                     if (!late) {
+                        Map<String, String> next = new HashMap<>();
+                        next.put("host", get("host")); next.put("client", c); next.put("sub", String.valueOf(who.get("sub"))); next.put("email", who.get("email") instanceof String ? (String) who.get("email") : ""); next.put("id", String.valueOf(m.get("id_token")));
+                        take(m, next, false);
                         era++;
-                        kept.put("client", c); kept.put("sub", String.valueOf(who.get("sub"))); kept.put("email", who.get("email") instanceof String ? (String) who.get("email") : ""); kept.put("id", String.valueOf(m.get("id_token")));
-                        take(m);
                     }
                 }
                 if (late) { drop(String.valueOf(m.get("refresh_token")), c); throw new Quiet(); }
@@ -150,13 +156,17 @@ final class Account {
     /** What the browser brings. It may open spare connections and say nothing on them, so each is heard for itself. */
     private static Map<String, String> visit(final ServerSocket s, final String state) throws IOException {
         final AtomicReference<Map<String, String>> got = new AtomicReference<>();
+        final Semaphore visitors = new Semaphore(8);
         for (long end = System.nanoTime() + 15 * 60000000000L; ; ) {
             final Socket c;
+            if (System.nanoTime() >= end) throw new SocketTimeoutException();
             try { s.setSoTimeout((int) Math.max(1, (end - System.nanoTime()) / 1000000)); c = s.accept(); }
             catch (SocketTimeoutException e) { throw e; }
             catch (IOException e) { if (!s.isClosed()) continue; if (got.get() != null) return got.get(); throw new Quiet(); }
+            if (!visitors.tryAcquire()) { c.close(); continue; }
             Thread t = new Thread("visitor") { @Override public void run() {
                 try (Socket mine = c) { Map<String, String> q = greet(mine, state); if (q != null && got.compareAndSet(null, q)) s.close(); } catch (IOException | RuntimeException e) { /* it went away */ }
+                finally { visitors.release(); }
             } };
             t.setDaemon(true);
             t.start();
@@ -169,8 +179,16 @@ final class Account {
         BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.ISO_8859_1));
         StringBuilder first = new StringBuilder();
         for (int x; (x = r.read()) >= 0 && x != '\n' && first.length() < 16000; ) first.append((char) x);
-        if (first.length() == 0) return null;
-        for (String l; (l = r.readLine()) != null && !l.isEmpty(); ) { /* its headers say nothing that matters */ }
+        if (first.length() == 0 || first.length() == 16000) return null;
+        // Consume headers without allocating a line of arbitrary length.
+        boolean blank = true;
+        for (int i = 0; ; i++) {
+            if (i >= 32768) return null;
+            int x = r.read();
+            if (x == -1) return null;
+            if (x == '\n' && blank) break;
+            if (x != '\r') blank = x == '\n';
+        }
         String[] w = first.toString().trim().split(" ");
         Map<String, String> q = w.length == 3 && w[0].equals("GET") && w[1].startsWith(BACK + "?") ? form(w[1].substring(BACK.length() + 1)) : new HashMap<String, String>();
         boolean ours = q.get("state") != null && MessageDigest.isEqual(q.get("state").getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8));
@@ -220,12 +238,27 @@ final class Account {
 
     // ---- the keys: one for an hour, and one to get the next
 
-    private synchronized void take(Map<String, Object> m) throws IOException {
-        if (!(m.get("access_token") instanceof String)) throw new IOException("ChatGPT gave no access. Try again");
-        kept.put("access", (String) m.get("access_token"));
-        if (m.get("refresh_token") instanceof String) kept.put("refresh", (String) m.get("refresh_token"));
-        kept.put("until", "" + (System.currentTimeMillis() + (m.get("expires_in") instanceof Double ? ((Double) m.get("expires_in")).longValue() : 3600) * 1000));
-        save();
+    /** A renewal can reuse its own refresh token. A new sign-in must supply both keys. */
+    private synchronized void take(Map<String, Object> m, Map<String, String> next, boolean renewingKeys) throws IOException {
+        if (m.get("refresh_token") instanceof String) next.put("refresh", (String) m.get("refresh_token"));
+        if (!(m.get("access_token") instanceof String) || ((String) m.get("access_token")).isEmpty() || !next.containsKey("refresh") || next.get("refresh").isEmpty())
+            throw new IOException("ChatGPT gave no access. Try again");
+        next.put("access", (String) m.get("access_token"));
+        next.put("until", "" + (System.currentTimeMillis() + (m.get("expires_in") instanceof Double ? ((Double) m.get("expires_in")).longValue() : 3600) * 1000));
+        // A failed sign-in must leave the previous account intact. On renewal the
+        // old refresh token may be spent already, even if the device is full.
+        if (!renewingKeys) save(next);
+        kept.clear();
+        kept.putAll(next);
+        renewalPending = renewingKeys;
+        saveRenewal();
+    }
+
+    private void saveRenewal() throws IOException {
+        if (renewalPending) {
+            save(kept);
+            renewalPending = false;
+        }
     }
 
     /** A key that is good now. refused: one that was not. */
@@ -236,6 +269,7 @@ final class Account {
         int mine;
         synchronized (this) {
             if (!ready()) throw new Gone("Sign in first");
+            saveRenewal();
             if (!get("access").isEmpty() && !get("access").equals(refused) && Long.parseLong("0" + get("until")) - 120000 > System.currentTimeMillis()) return get("access");
             r = get("refresh"); c = get("client"); mine = era;
         }
@@ -246,7 +280,7 @@ final class Account {
             synchronized (this) { if (mine == era) out(); }
             throw new Gone("Your sign-in has run out. Sign in again");
         }
-        synchronized (this) { if (mine == era) { take(m); return get("access"); } }
+        synchronized (this) { if (mine == era) { take(m, new HashMap<>(kept), true); return get("access"); } }
         drop(String.valueOf(m.get("refresh_token")), c);  // the user has signed out, or in again, meanwhile
         if (ready()) return renewed("");
         throw new Gone("You are signed out");
@@ -255,8 +289,9 @@ final class Account {
     /** From here on the keys are gone, whatever is still on its way. */
     private synchronized void out() throws IOException {
         era++;
+        renewalPending = false;
         for (String k : new String[]{"access", "refresh", "until", "id"}) kept.remove(k);
-        try { save(); } catch (IOException e) { if (!file.delete()) throw e; }
+        try { save(kept); } catch (IOException e) { if (!file.delete()) throw e; }
     }
 
     /** Tells OpenAI that a key is not needed any more. */

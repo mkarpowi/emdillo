@@ -13,37 +13,45 @@ final class Diff {
     private Diff() { }
     private static final Pattern WORD = Pattern.compile("\\s+|[\\p{L}\\p{M}\\p{N}_]+|.", Pattern.DOTALL);
 
-    static String[] words(String s) {
+    static String[] words(String s) { return words(s, Integer.MAX_VALUE); }
+
+    /** A streaming preview can give up before allocating a token for the whole file. */
+    static String[] words(String s, int limit) {
         List<String> l = new ArrayList<>();
         Matcher m = WORD.matcher(s);
-        while (m.find()) l.add(m.group());
+        while (m.find()) {
+            if (l.size() == limit) return null;
+            l.add(m.group());
+        }
         return l.toArray(new String[0]);
     }
 
     /** The same number for the same words. */
-    private static int[][] numbers(String[] a, String[] b) {
+    private static int[][] numbers(String[] a, String[] b, int start, int n, int m) {
         Map<String, Integer> k = new HashMap<>();
-        int[][] out = {new int[a.length], new int[b.length]};
+        int[][] out = {new int[n], new int[m]};
         for (int t = 0; t < 2; t++) for (int i = 0; i < out[t].length; i++) {
-            String s = (t == 0 ? a : b)[i];
-            Integer n = k.get(s);
-            if (n == null) k.put(s, n = k.size());
-            out[t][i] = n;
+            String s = (t == 0 ? a : b)[start + i];
+            Integer id = k.get(s);
+            if (id == null) k.put(s, id = k.size());
+            out[t][i] = id;
         }
         return out;
     }
 
     /** The places that differ: from, to in a; from, to in b. With very many of them, one place from the first to the last. */
     static List<int[]> places(String[] x, String[] y, int most) {
-        int[][] k = numbers(x, y);
-        int[] a = k[0], b = k[1];
         int p = 0, q = 0;
-        while (p < a.length && p < b.length && a[p] == b[p]) p++;
-        while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] == b[b.length - 1 - q]) q++;
-        int n = a.length - p - q, m = b.length - p - q;
+        while (p < x.length && p < y.length && x[p].equals(y[p])) p++;
+        while (q < x.length - p && q < y.length - p && x[x.length - 1 - q].equals(y[y.length - 1 - q])) q++;
+        int n = x.length - p - q, m = y.length - p - q;
         List<int[]> out = new ArrayList<>();
         if (n == 0 && m == 0) return out;
-        List<int[]> trace = n == 0 || m == 0 ? null : walk(a, b, p, n, m, most);
+        List<int[]> trace = null;
+        if (n > 0 && m > 0 && Math.abs(n - m) <= most) {
+            int[][] k = numbers(x, y, p, n, m);
+            trace = walk(k[0], k[1], n, m, most);
+        }
         if (trace == null) { out.add(new int[]{p, p + n, p, p + m}); return out; }
         int i = n, j = m;
         int[] now = null;
@@ -61,7 +69,7 @@ final class Diff {
         return out;
     }
 
-    private static List<int[]> walk(int[] a, int[] b, int p, int n, int m, int most) {
+    private static List<int[]> walk(int[] a, int[] b, int n, int m, int most) {
         List<int[]> trace = new ArrayList<>();
         int[] v = new int[3];
         for (int d = 0; d <= Math.min(n + m, most); d++) {
@@ -70,7 +78,7 @@ final class Diff {
             int c = v.length / 2, e = w.length / 2;
             for (int g = -d; g <= d; g += 2) {
                 int i = d == 0 ? 0 : g == -d || g != d && v[c + g - 1] < v[c + g + 1] ? v[c + g + 1] : v[c + g - 1] + 1, j = i - g;
-                while (i < n && j < m && j >= 0 && a[p + i] == b[p + j]) { i++; j++; }
+                while (i < n && j < m && j >= 0 && a[i] == b[j]) { i++; j++; }
                 w[e + g] = i;
                 if (i >= n && j >= m) return trace;
             }
@@ -81,7 +89,8 @@ final class Diff {
 
     /** How much of a the start b stands for, when b is still being written; -1 if they have too little in common to tell. */
     static int reach(String[] x, String[] y, int most) {
-        int[][] k = numbers(x, y);
+        if (y.length - x.length > most) return -1;
+        int[][] k = numbers(x, y, 0, x.length, y.length);
         int[] a = k[0], b = k[1], v = new int[2 * most + 5];
         int n = a.length, m = b.length, c = most + 2;
         for (int d = 0; d <= most; d++) {

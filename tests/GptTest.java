@@ -42,7 +42,7 @@ public class GptTest {
             if (fault.startsWith("token ")) { send(x, 400, fault.substring(6)); return; }
             if (f.get("grant_type").equals("authorization_code") && !b64(MessageDigest.getInstance("SHA-256").digest(f.get("code_verifier").getBytes())).equals(challenge)) { send(x, 400, "{\"error\":\"invalid_grant\"}"); return; }
             good = "access-" + ++access; String iss = fault.equals("iss") ? "https://evil" : at, aud = fault.equals("aud") ? "someone" : f.get("client_id"), n = fault.equals("nonce") ? "x" : nonce; long exp = System.currentTimeMillis() / 1000 + (fault.equals("exp") ? -4000 : 3600);
-            send(x, 200, Json.of("access_token", good, "refresh_token", "refresh-" + access, "id_token", token(iss, aud, n, exp), "token_type", "Bearer", "expires_in", life, "scope", scope));
+            send(x, 200, Json.of("access_token", fault.equals("no-access") ? null : good, "refresh_token", fault.equals("no-refresh") ? null : "refresh-" + access, "id_token", token(iss, aud, n, exp), "token_type", "Bearer", "expires_in", life, "scope", scope));
         } catch (Exception e) { e.printStackTrace(); send(x, 500, ""); } });
         s.createContext("/api/accounts/oauth/revoke", x -> { tokens.add(form(read(x.getRequestBody()))); send(x, fault.equals("revoke") ? 503 : 200, ""); });
         s.createContext("/v1/models", x -> { seen.add("models " + x.getRequestHeaders().getFirst("Authorization")); CountDownLatch h = hold; if (h != null && holding.equals("models")) { came.countDown(); try { h.await(6, TimeUnit.SECONDS); } catch (InterruptedException e) { /* then now */ } } if (!("Bearer " + good).equals(x.getRequestHeaders().getFirst("Authorization"))) { send(x, 401, "{\"detail\":\"no\"}"); return; }
@@ -77,7 +77,29 @@ public class GptTest {
         a = new Account(f, at, at + "/v1"); ok("still signed in after a restart", a.ready() && a.email().equals("user-1@example.com") && a.key("").equals(good), ""); int n = tokens.size(); a.key(""); ok("a good key is not renewed", tokens.size() == n, ""); String old = a.key(""); String k = a.key(old); ok("one that was refused is", !k.equals(old) && tokens.get(tokens.size() - 1).get("refresh_token").equals("refresh-1") && tokens.get(tokens.size() - 1).get("client_id").equals("oaiapp_7"), tokens.get(tokens.size() - 1)); a.key(k); ok("with the new one the next time", tokens.get(tokens.size() - 1).get("refresh_token").equals("refresh-2"), "");
         life = 60; a.key(a.key("")); life = 3600; n = tokens.size(); a.key(""); ok("and before its hour is over", tokens.size() == n + 1, tokens.size() - n);
         q = page(a.begin(false, after)); ok("again: the same registration, the same device", q.get("client_id").equals("oaiapp_7") && q.get("ext_agent_host_id").equals(host) && q.containsKey("id_token_hint") && q.get("login_hint").equals("user-1@example.com") && !q.containsKey("agent_name_hint"), q); yes(q); ok("signed in again", end().startsWith("in "), "");
-        sub = "user-2"; String e = in(a, false); ok("not as somebody else by accident", e.contains("another account") && a.email().equals("user-1@example.com"), e); e = in(a, true); ok("but on purpose", e.equals("in user-2@example.com") && client.equals("dynamic_agent_client"), e); sub = "user-1"; in(a, true);
+        sub = "user-2"; String e = in(a, false); ok("not as somebody else by accident", e.contains("another account") && a.email().equals("user-1@example.com"), e);
+        String oldKey = a.key("");
+        for (String missing : new String[]{"no-access", "no-refresh"}) {
+            fault = missing; e = in(a, true);
+            ok("incomplete sign-in cannot mix accounts: " + missing, e.startsWith("not ") && a.email().equals("user-1@example.com") && a.key("").equals(oldKey)
+                    && new Account(f, at, at + "/v1").key("").equals(oldKey), e);
+        }
+        fault = "no-refresh";
+        ok("a renewal may keep its own refresh token", !a.key(oldKey).equals(oldKey) && a.ready(), "");
+        fault = "";
+        Path blocked = f.toPath().resolveSibling("chatgpt.new");
+        Files.createDirectories(blocked.resolve("hold"));
+        oldKey = a.key(""); e = in(a, true);
+        ok("a sign-in that cannot be saved leaves the previous account intact", e.startsWith("not ") && a.email().equals("user-1@example.com")
+                && a.key("").equals(oldKey) && new Account(f, at, at + "/v1").key("").equals(oldKey), e);
+        sub = "user-1";
+        try { a.key(oldKey); ok("a failed renewal write is reported", false, ""); }
+        catch (IOException failure) { ok("a failed renewal write is reported", a.ready() && !(failure instanceof Account.Gone), failure); }
+        n = tokens.size();
+        Files.move(blocked, w.resolve("unblocked"));
+        ok("the next request saves the rotated key without reusing the spent one", a.key("").equals(good) && tokens.size() == n
+                && new Account(f, at, at + "/v1").key("").equals(good), tokens.size() - n);
+        sub = "user-2"; e = in(a, true); ok("but on purpose", e.equals("in user-2@example.com") && client.equals("dynamic_agent_client"), e); sub = "user-1"; in(a, true);
         for (String x : new String[]{"iss", "aud", "nonce", "exp"}) { fault = x; e = in(a, false); ok("not trusted: " + x, e.contains("could not be trusted"), e); } fault = ""; signs = others; e = in(a, false); ok("nor signed by another", e.contains("could not be trusted"), e); signs = keys;
         scope = "openid profile email"; e = in(a, true); ok("without the plan it is of no use", e.contains("did not allow"), e); scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"; q = page(a.begin(false, after)); get(redirect + "?error=access_denied&state=" + q.get("state")); e = end(); ok("the user says no", e.contains("nothing has changed") && a.ready(), e); q = page(a.begin(true, after)); get(redirect + "?code=c1&state=" + q.get("state")); e = end(); ok("no registration came back", e.contains("did not finish"), e);
         q = page(a.begin(false, after)); String first = redirect; a.begin(false, after); try { get(first + "?code=c1&state=" + q.get("state")); ok("a second try ends the first", false, ""); } catch (IOException x) { ok("a second try ends the first, quietly", ends.poll(300, TimeUnit.MILLISECONDS) == null, ""); } a.cancel();
@@ -89,6 +111,12 @@ public class GptTest {
     /** Browsers open spare connections, and say nothing on them for a while. */
     static void quick(Path w) throws Exception {
         Account a = new Account(w.resolve("quick").toFile(), at, at + "/v1"); Map<String, String> q = page(a.begin(false, after)); int port = URI.create(redirect).getPort(); Socket x = new Socket("127.0.0.1", port), y = new Socket("127.0.0.1", port);
+        try (Socket large = new Socket("127.0.0.1", port)) {
+            large.setSoTimeout(2000);
+            large.getOutputStream().write(("GET / HTTP/1.1\r\nX-Long: " + String.join("", Collections.nCopies(33000, "a"))).getBytes(StandardCharsets.US_ASCII));
+            try { ok("oversized unfinished headers are discarded", large.getInputStream().read() == -1, ""); }
+            catch (SocketException e) { ok("oversized unfinished headers are discarded", true, e); }
+        }
         long t = System.nanoTime(); yes(q); String e = end(); t = (System.nanoTime() - t) / 1000000; ok("spare connections of the browser do not hold it up", e.startsWith("in ") && t < 1500 && seen.contains("coming") && !a.waiting(), t + " ms, " + e); x.close(); y.close();
     }
 
@@ -112,6 +140,21 @@ public class GptTest {
     static void talk(Path w) throws Exception {
         Core.Out out = new Core.Out() { @Override public void event(String n, String j) { if (n.equals("talk")) EV.add(Json.read(j)); } }; Core core = new Core(w.resolve("app").toFile(), new CoreTest.Files2(w), out, Runnable::run, Runnable::run); Path note = w.resolve("n.md"), two = w.resolve("m.md"); Files.write(note, "# T\n\nThe first one.\n\nLast.\n".getBytes()); Files.write(two, "# Two\n\nOther words.\n".getBytes()); core.open(note.toString());
         Account a = new Account(w.resolve("app/chatgpt").toFile(), at, at + "/v1"); Gpt g = new Gpt(a, w.resolve("app/talks").toFile()); Talk t = new Talk(core, out, g); ok("the models of the account, without the hidden", g.models().equals("[[\"gpt-9\",\"GPT-9\"],[\"gpt-8\",\"GPT-8 small\"]]"), g.models());
+        int previous = core.turn();
+        t.begin(-1, -1); core.open(two.toString());
+        ok("an obsolete page cannot read or copy the current note", core.source(previous, 0, -1) == null && core.id(previous) == null, "");
+        ok("an obsolete page cannot reset the next conversation", !t.fresh(previous), "");
+        ok("an obsolete page cannot start a conversation", t.begin(previous, -1, -1).startsWith("{\"no\""), "");
+        ok("a question cannot mix passages from different pages", t.ask(previous, "old", "|quick", "", "").startsWith("{\"no\"")
+                && t.ask(core.turn(), "other", "|quick", "", "").startsWith("{\"no\""), "");
+        ok("a whole-document talk cannot move to another file", t.where().startsWith("{\"no\"") && t.text().contains("The first one."), t.text());
+        Path history = Files.createTempDirectory(w, "renamed-history");
+        Gpt renamed = new Gpt(a, history.toFile());
+        Files.write(history.resolve("first"), "about this note".getBytes());
+        renamed.moved("first", "renamed"); renamed.moved("missing-alias", "renamed");
+        ok("renaming a second address preserves the first conversation", Files.exists(history.resolve("renamed"))
+                && new String(Files.readAllBytes(history.resolve("renamed"))).equals("about this note"), "");
+        core.open(note.toString());
         ok("ready to talk", t.begin(2, 2).contains("\"linked\":true"), ""); Map<String, Object> m = ask(t, "hello", "|quick"); ok("an answer, letter for letter", m.get("say").equals("You said: hello \u017c\u00f3\u0142\u0107 \ud83d\ude42") && Boolean.FALSE.equals(m.get("bad")), m); Map<String, Object> r = last();
         ok("as OpenAI wants it", r.get("model").equals("gpt-9") && Boolean.FALSE.equals(r.get("store")) && Boolean.TRUE.equals(r.get("stream")) && r.get("reasoning").toString().equals("{effort=low}") && ((String) r.get("instructions")).contains("mdink-old") && r.size() == 7, r.keySet()); ok("with the passage, the document and the marked words", all(r).contains("<passage>\nThe first one.") && all(r).contains("<document>\n# T") && all(r).contains("<highlighted>\nfirst\n"), all(r)); ok("saying only who asks: Inkwell", seen.get(seen.size() - 1).endsWith(" Inkwell"), seen.get(seen.size() - 1));
         say = "<mdink-old>first</mdink-old><mdink-new>1st</mdink-new>\nShorter."; m = ask(t, "shorter", "gpt-9|careful"); ok("a change", t.text().equals("The 1st one.") && m.get("say").equals("Shorter."), m); r = last(); say = ""; m = ask(t, "and now", "gpt-9|careful"); r = last(); String all = all(r); ok("the talk goes on, word for word", ((List<?>) r.get("input")).size() == 3 || ((List<?>) r.get("input")).size() == 5, ((List<?>) r.get("input")).size()); ok("thinking longer", r.get("reasoning").toString().equals("{effort=high}"), r.get("reasoning")); ok("told once", all.split("<document>").length == 2 && all.contains("assistant: <mdink-old>first"), all);
@@ -126,6 +169,23 @@ public class GptTest {
         for (String[] x : no) { fault = x[0]; say = "<mdink-text>\nAll other.\n</mdink-text>"; String was = t.text(); m = ask(t, "no", "|quick"); ok("told: " + x[1], String.valueOf(m.get("say")).contains(x[1]) && x[2].equals(m.get("kind")) && Boolean.TRUE.equals(m.get("bad")) && t.text().equals(was), m); } fault = ""; say = ""; m = ask(t, "well again", "|quick"); ok("and it goes on after that", String.valueOf(m.get("say")).startsWith("You said: well again") && all(last()).contains("<passage>"), m);
         slow = 40; say = String.join(" ", Collections.nCopies(80, "word")); EV.clear(); t.ask("long", "|quick", "", ""); Map<String, Object> part = EV.poll(5, TimeUnit.SECONDS); ok("it comes bit by bit", part != null && Boolean.FALSE.equals(part.get("done")) && String.valueOf(part.get("say")).startsWith("word"), part); long t0 = System.nanoTime(); t.hush(); ok("Stop is at once", System.nanoTime() - t0 < 300000000L, ""); EV.clear(); slow = 0; say = ""; m = ask(t, "after", "|quick"); ok("the next is not mixed with it", String.valueOf(m.get("say")).startsWith("You said: after") && all(last()).contains("<passage>"), m); for (int i = 0; i < 30 && !seen.contains("gone"); i++) Thread.sleep(100); ok("and ChatGPT was told to stop", seen.contains("gone"), "");
         fault = "token {\"error\":\"invalid_grant\"}"; good = "other"; m = ask(t, "out", "|quick"); ok("signed out meanwhile: what to do", "out".equals(m.get("kind")) && String.valueOf(m.get("say")).contains("Sign in again") && t.begin(2, 2).contains("\"linked\":false"), m); fault = ""; in(a, false); t.begin(2, 2); m = ask(t, "back", "|quick"); ok("signed in again, it remembers", all(last()).contains("They: well again"), all(last())); g.forget(); ok("forgotten on signing out", w.resolve("app/talks").toFile().list().length == 0, "");
+        String before = t.text();
+        fault = "stream {\"type\":\"response.output_text.delta\",\"delta\":\"" + String.join("", Collections.nCopies(1001, String.join("", Collections.nCopies(1000, "x")))) + "\"}";
+        m = ask(t, "too much", "|quick"); fault = "";
+        ok("a huge answer is stopped before preview or storage", String.valueOf(m.get("say")).contains("too much text") && before.equals(t.text()) && w.resolve("app/talks").toFile().list().length == 0, m.get("bad"));
+        // Simulate changing accounts exactly when the first part of an answer arrives.
+        Talk.Question q = new Talk.Question();
+        q.doc = Talk.key(note.toString()); q.all = true; q.text = q.words = "private question";
+        BlockingQueue<Thread> worker = new LinkedBlockingQueue<>();
+        g.ask(q, new Talk.Ear() {
+            boolean first = true;
+            public void hear(int id, String piece) { if (first) { first = false; g.forget(); worker.add(Thread.currentThread()); } }
+            public void again(int id) { }
+            public void done(int id, String why, String kind) { }
+        });
+        Thread active = worker.poll(5, TimeUnit.SECONDS);
+        if (active != null) active.join(5000);
+        ok("an answer in flight cannot restore forgotten conversations", active != null && !active.isAlive() && w.resolve("app/talks").toFile().list().length == 0, active);
         s.stop(0); m = ask(t, "alone", "|quick"); ok("no network", String.valueOf(m.get("say")).contains("connection to ChatGPT was lost"), m);
     }
 

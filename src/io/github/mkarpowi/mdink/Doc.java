@@ -8,34 +8,76 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /** The text of one file. Every line keeps its own ending, so a line that was not edited is written back byte for byte. */
 final class Doc {
+    // Count UTF-16 units with an allowance per line for the string and its references.
+    private static final long HISTORY_LIMIT = 8L * 1024 * 1024;
+    private long undoCost;
+
     private static final class Change {
         final int at; final List<String> out, in;
-        Change(int at, List<String> out, List<String> in) { this.at = at; this.out = out; this.in = in; }
+        final int prefix, suffix;
+        final long cost;
+
+        Change(int at, List<String> out, List<String> in) {
+            this.at = at;
+            int p = 0, q = 0;
+            // A keystroke in a long paragraph should only keep the changed characters.
+            if (out.size() == 1 && in.size() == 1) {
+                String a = out.get(0), b = in.get(0);
+                int n = Math.min(a.length(), b.length());
+                if (n >= 4096) {
+                    while (p < n && a.charAt(p) == b.charAt(p)) p++;
+                    while (q < n - p && a.charAt(a.length() - 1 - q) == b.charAt(b.length() - 1 - q)) q++;
+                    // Copying most of a replaced line would cost more than sharing the original.
+                    if (p + q >= Math.max(a.length(), b.length()) / 2) {
+                        out = Collections.singletonList(a.substring(p, a.length() - q));
+                        in = Collections.singletonList(b.substring(p, b.length() - q));
+                    } else p = q = 0;
+                }
+            }
+            prefix = p; suffix = q;
+            this.out = out; this.in = in;
+            cost = cost(out) + cost(in);
+        }
+
+        private static long cost(List<String> lines) {
+            long n = 24L * lines.size();
+            for (String line : lines) n += line.length();
+            return n;
+        }
     }
 
-    private List<String> lines = new ArrayList<>();
+    private final List<String> lines;
+    private String cached;
     private final ArrayDeque<Change> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
     private String nl = "\n";
     private boolean bom;
     /** Not UTF-8: it can be read, but not written, since some letters may be guessed. */
     boolean foreign;
 
-    Doc(byte[] b) {
-        bom = b.length > 2 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF;
+    /** Folder indexing needs just the text, without an editor and a copy of every line. */
+    static String decode(byte[] b) { return decode(b, null); }
+
+    private static String decode(byte[] b, Doc owner) {
+        boolean bom = b.length > 2 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF;
+        if (owner != null) owner.bom = bom;
         int skip = bom ? 3 : 0;
-        String s;
         try {
-            s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(b, skip, b.length - skip)).toString();
         } catch (CharacterCodingException e) {
-            foreign = true;
-            s = new String(b, Charset.forName("windows-1250"));
+            if (owner != null) owner.foreign = true;
+            return new String(b, Charset.forName("windows-1250"));
         }
-        lines = split(s);
+    }
+
+    Doc(byte[] b) {
+        cached = decode(b, this);
+        lines = split(cached);
         int crlf = 0, lf = 0, cr = 0;
         for (String l : lines) if (l.endsWith("\r\n")) crlf++; else if (l.endsWith("\n")) lf++; else if (l.endsWith("\r")) cr++;
         if (crlf > lf) nl = "\r\n"; if (cr > lf && cr > crlf) nl = "\r";
@@ -48,24 +90,30 @@ final class Doc {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c != '\n' && c != '\r') continue;
-            if (c == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n') i++;
-            out.add(s.substring(a, i + 1));
+            boolean crlf = c == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n';
+            if (a == i) out.add(crlf ? "\r\n" : c == '\n' ? "\n" : "\r");
+            else out.add(s.substring(a, i + (crlf ? 2 : 1)));
+            if (crlf) i++;
             a = i + 1;
         }
         out.add(s.substring(a));
         return out;
     }
 
-    private static String bare(String l) {
+    private static int length(String l) {
         int n = l.length();
         while (n > 0 && (l.charAt(n - 1) == '\n' || l.charAt(n - 1) == '\r')) n--;
-        return l.substring(0, n);
+        return n;
     }
 
+    private static String bare(String l) { return l.substring(0, length(l)); }
+
     String text() {
+        if (cached != null) return cached;
+        if (lines.size() == 1) return cached = lines.get(0);
         StringBuilder b = new StringBuilder();
         for (String l : lines) b.append(l);
-        return b.toString();
+        return cached = b.toString();
     }
 
     byte[] bytes() {
@@ -80,41 +128,37 @@ final class Doc {
 
     /** Lines a to z, both included, as the page sees them. */
     String source(int a, int z) {
+        if (a == z && a >= 0 && a < lines.size()) return bare(lines.get(a));
+        if (a == 0 && z == lines.size() - 1 && cached != null && cached.indexOf('\r') < 0) return cached;
         StringBuilder b = new StringBuilder();
-        for (int i = Math.max(a, 0); i <= z && i < lines.size(); i++) b.append(i > a ? "\n" : "").append(bare(lines.get(i)));
+        for (int i = Math.max(a, 0); i <= z && i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (i > a) b.append('\n');
+            b.append(l, 0, length(l));
+        }
         return b.toString();
     }
 
     private void change(int at, int gone, List<String> in) {
-        in = new ArrayList<>(in);
         for (int i = 0; i < in.size(); i++) if (in.get(i).equals("\n") && (i > 0 ? in.get(i - 1) : at > 0 ? lines.get(at - 1) : "").endsWith("\r")) in.set(i, "\r");
         while (at + gone < lines.size() && lines.get(at + gone).equals("\n") && (in.size() > 0 ? in.get(in.size() - 1) : at > 0 ? lines.get(at - 1) : "").endsWith("\r")) { in.add("\r"); gone++; }
         List<String> old = new ArrayList<>(lines.subList(at, at + gone));
         if (old.equals(in)) return;
+        Change c = new Change(at, old, in);
         apply(at, gone, in);
-        undo.push(new Change(at, old, in));
-        if (undo.size() > 500) undo.removeLast();
+        undo.push(c);
+        undoCost += c.cost;
+        // Even a single oversized replacement can always be undone.
+        while (undo.size() > 1 && (undo.size() > 500 || undoCost > HISTORY_LIMIT)) undoCost -= undo.removeLast().cost;
         redo.clear();
     }
 
     private void apply(int at, int gone, List<String> in) {
-        List<String> next = new ArrayList<>(lines.size() + in.size());
-        next.addAll(lines.subList(0, at));
-        next.addAll(in);
-        next.addAll(lines.subList(at + gone, lines.size()));
-        lines = next;
-    }
-
-    /** New text as lines; those that stay the same at either end keep the endings they had. */
-    private List<String> made(String text, int a, int gone) {
-        String[] n = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
-        boolean last = a + gone >= lines.size();
-        List<String> in = new ArrayList<>();
-        for (int i = 0; i < n.length; i++) in.add(n[i] + (last && i == n.length - 1 ? "" : nl));
-        for (int i = 0; i < Math.min(n.length, gone) && bare(lines.get(a + i)).equals(n[i]); i++)
-            if (lines.get(a + i).equals(n[i]) != (last && i == n.length - 1)) break; else in.set(i, lines.get(a + i));  // only the last line of a file has no ending
-        for (int i = 1; i <= Math.min(n.length, gone) && bare(lines.get(a + gone - i)).equals(n[n.length - i]); i++) in.set(n.length - i, lines.get(a + gone - i));
-        return in;
+        cached = null;
+        int common = Math.min(gone, in.size());
+        for (int i = 0; i < common; i++) lines.set(at + i, in.get(i));
+        if (gone > common) lines.subList(at + common, at + gone).clear();
+        if (in.size() > common) lines.addAll(at + common, in.subList(common, in.size()));
     }
 
     /** Puts new text where old was. If old is not at line a any more, nothing happens and the answer is false. */
@@ -127,25 +171,43 @@ final class Doc {
             if (above && below && z + 2 < lines.size()) gone++;
             if (a + gone < lines.size()) { change(a, gone, new ArrayList<String>()); return true; }
         }
-        change(a, gone, made(text, a, gone));
+        putLines(a, z, text);
         return true;
     }
 
     /** Like replace, but line for line: only the lines that differ are touched, and the rest keep their endings. */
     boolean put(int a, int z, String old, String text) {
         if (a < 0 || z >= lines.size() || a > z || !source(a, z).equals(old)) return false;
-        String[] o = old.split("\n", -1), n = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
-        int p = 0, q = 0;
-        while (p < o.length && p < n.length && o[p].equals(n[p])) p++;
-        while (q < o.length - p && q < n.length - p && o[o.length - 1 - q].equals(n[n.length - 1 - q])) q++;
-        if (p == o.length && p == n.length) return true;
-        if (z == lines.size() - 1 && q == 0 && p == n.length) p--;  // the end of the file is cut off: the line before it is now the last, and has no ending
-        boolean last = z == lines.size() - 1 && q == 0;
-        List<String> in = new ArrayList<>();
-        for (int i = p; i < n.length - q; i++) in.add(n[i] + (last && i == n.length - 1 ? "" : i < o.length && o[i].equals(n[i]) && lines.get(a + i).length() > n[i].length() ? lines.get(a + i).substring(n[i].length()) : nl));
-        if (last && p == o.length) { p--; in.add(0, o[p] + nl); }  // something follows what was the last line
-        change(a + p, o.length - p - q, in);
+        putLines(a, z, text);
         return true;
+    }
+
+    private static String[] normalized(String text) {
+        return text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+    }
+
+    private boolean same(int i, String s) {
+        String l = lines.get(i);
+        return length(l) == s.length() && l.startsWith(s);
+    }
+
+    /** Keep unchanged lines and their endings. Only retain the changed range for undo. */
+    private void putLines(int a, int z, String text) {
+        String[] n = normalized(text);
+        int count = z - a + 1;
+        int p = 0, q = 0;
+        while (p < count && p < n.length && same(a + p, n[p])) p++;
+        while (q < count - p && q < n.length - p && same(z - q, n[n.length - 1 - q])) q++;
+        if (p == count && p == n.length) return;
+        boolean last = z == lines.size() - 1 && q == 0;
+        if (last && (p == n.length || p == count)) p--;  // the former or new final line changes its ending
+        List<String> in = new ArrayList<>(n.length - p - q);
+        for (int i = p; i < n.length - q; i++) {
+            if (last && i == n.length - 1) in.add(n[i]);
+            else if (i < count && a + i < lines.size() - 1 && same(a + i, n[i])) in.add(lines.get(a + i));
+            else in.add(n[i] + nl);
+        }
+        change(a + p, count - p - q, in);
     }
 
     /** A new piece after line a (-1: at the top), with an empty line on either side. Returns the line where it starts. */
@@ -161,14 +223,14 @@ final class Doc {
             boolean gap = at > 0 && last.isEmpty() && !bare(lines.get(at - 1)).trim().isEmpty() || !last.trim().isEmpty();
             if (gap) in.add(nl);
             int start = at + in.size();
-            for (String s : text.split("\n", -1)) in.add(s + nl);
+            for (String s : normalized(text)) in.add(s + nl);
             in.add("");
             change(at, gone, in);
             return start;
         }
         if (at > 0 && !bare(lines.get(at - 1)).trim().isEmpty()) in.add(nl);
         int start = at + in.size();
-        for (String s : text.split("\n", -1)) in.add(s + nl);
+        for (String s : normalized(text)) in.add(s + nl);
         if (!bare(lines.get(at)).trim().isEmpty()) in.add(nl);
         change(at, 0, in);
         return start;
@@ -188,7 +250,15 @@ final class Doc {
         ArrayDeque<Change> from = back ? undo : redo, to = back ? redo : undo;
         if (from.isEmpty()) return -1;
         Change c = from.pop();
-        apply(c.at, (back ? c.in : c.out).size(), back ? c.out : c.in);
+        List<String> in = back ? c.out : c.in;
+        if (c.prefix + c.suffix > 0) {
+            String s = lines.get(c.at), part = in.get(0);
+            StringBuilder b = new StringBuilder(c.prefix + part.length() + c.suffix);
+            b.append(s, 0, c.prefix).append(part).append(s, s.length() - c.suffix, s.length());
+            in = Collections.singletonList(b.toString());
+        }
+        apply(c.at, (back ? c.in : c.out).size(), in);
+        undoCost += back ? -c.cost : c.cost;
         to.push(c);
         return c.at;
     }

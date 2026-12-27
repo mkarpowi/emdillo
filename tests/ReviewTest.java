@@ -13,7 +13,7 @@ public class ReviewTest {
     static void ok(String name, boolean x, Object got) { System.out.println((x ? "ok   " : "FAIL ") + name + (x ? "" : "\n     got: " + String.valueOf(got).replace("\n", "\\n"))); if (!x) bad++; }
 
     static class Mem implements Core.Disk {
-        final Map<String, String> f = new TreeMap<>(); long clock = 1; final Map<String, Long> time = new HashMap<>(); int failReads; Exception walk; Runnable during;
+        final Map<String, String> f = new TreeMap<>(); long clock = 1; final Map<String, Long> time = new HashMap<>(); int failReads, walks; Exception walk; Runnable during;
         void put(String id, String s) { f.put(id, s); time.put(id, ++clock); }
         private byte[] b(String id) throws IOException { if (!f.containsKey(id)) throw new FileNotFoundException(id); return f.get(id).getBytes(StandardCharsets.UTF_8); }
         static String name(String id) { String s = id.replace("%2F", "/"); return s.substring(s.lastIndexOf('/') + 1); }
@@ -25,6 +25,7 @@ public class ReviewTest {
         @Override public byte[] read(String id, int limit) throws IOException { if (failReads > 0) { failReads--; throw new IOException("busy"); } byte[] b = b(id); return limit > 0 && b.length > limit ? Arrays.copyOf(b, limit) : b; }
         @Override public void write(String id, byte[] b) { put(id, new String(b, StandardCharsets.UTF_8)); Runnable r = during; during = null; if (r != null) r.run(); }
         @Override public List<Core.Info> walk(String folder) throws IOException {
+            walks++;
             if (walk instanceof IOException) throw (IOException) walk; if (walk != null) throw (RuntimeException) walk;
             List<Core.Info> l = new ArrayList<>(); for (String id : f.keySet()) if (id.startsWith(folder + "/")) l.add(new Core.Info(id, name(id), id.substring(folder.length() + 1), time.get(id), b(id).length, true)); return l;
         }
@@ -88,6 +89,184 @@ public class ReviewTest {
         io.hold = true; for (int i = 0; i < 9; i++) c.check(); ok("checks do not pile up", io.q.size() == 1, io.q.size()); io.run();
         // the window never waits for a long document
         final Core c2 = c; final boolean[] got = {false}; Thread w = new Thread(() -> { c2.get("theme"); got[0] = true; }); synchronized (c2) { w.start(); w.join(1500); } ok("a setting is there at once", got[0], "it waited");
+        queuedChanges();
+        slowStorage();
+        deletedDrafts();
+        refreshPage();
+        searchAndRendering();
         System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0);
+    }
+
+    static void queuedChanges() throws Exception {
+        String a = "/n/a.md", b = "/n/b.md";
+        Core c = fresh();
+        disk.put(a, "first"); disk.put(b, "second");
+        c.open(b); c.edit(0, 0, "second", "draft"); c.open(a);
+        int turn = AgainTest.turn(c);
+        io.hold = true;
+        c.open(b); c.save(turn, true); c.reload(turn);
+        io.run();
+        ok("queued save and reload cannot affect the next file", disk.f.get(b).equals("second") && text(c).equals("draft"), disk.f);
+        c.reload(turn);
+        ok("the previous page cannot discard the current draft", text(c).equals("draft"), text(c));
+        io.hold = true;
+        c.reload(AgainTest.turn(c)); c.edit(0, 0, "draft", "newer"); io.run();
+        ok("reload cannot discard edits made after the request", text(c).equals("newer"), text(c));
+
+        disk.put(b, "external"); ev.clear(); c.save(false);
+        ok("conflicting write asks first", ev.contains("conflict"), ev);
+        disk.put(b, "a third version"); ev.clear(); c.save(true);
+        ok("confirmation does not cover a later external change", disk.f.get(b).equals("a third version") && ev.contains("conflict"), ev);
+        c.save(true);
+        ok("confirming the current version works", disk.f.get(b).equals("newer"), disk.f);
+        c.edit(0, 0, "newer", "next draft");
+        disk.during = () -> disk.put(b, "other program");
+        c.save(false); ev.clear(); c.save(false);
+        ok("retry after failed verification protects another writer", ev.contains("conflict") && disk.f.get(b).equals("other program"), ev);
+        c = again(); c.open(b); ev.clear(); c.save(false);
+        ok("also after restarting", ev.contains("conflict") && disk.f.get(b).equals("other program"), ev);
+
+        c.open(a); turn = AgainTest.turn(c);
+        disk.put(a, "different text"); CoreTest.look(c);
+        ok("an insert on an obsolete view is refused", c.insert(turn, 0, "old edit").contains("\"no\"") && text(c).equals("different text"), text(c));
+        disk.time.put(a, 0L); CoreTest.look(c);
+        c.edit(0, 0, "different text", "unsaved"); disk.put(a, "changed"); disk.time.put(a, 0L);
+        ev.clear(); CoreTest.look(c); CoreTest.look(c);
+        ok("providers without timestamps warn once per external version", ev.equals(Collections.singletonList("conflict")), ev);
+        Files.delete(new File(dir, "unsaved/" + Core.hash(a.getBytes(StandardCharsets.UTF_8)) + ".base").toPath());
+        c = again(); c.open(a); ev.clear(); c.save(false);
+        ok("a draft with missing metadata asks before replacing the file", ev.contains("conflict") && disk.f.get(a).equals("changed"), ev);
+    }
+
+    static void slowStorage() throws Exception {
+        String a = "/n/a.md", b = "/n/b.md", copy = "/n/copy.md";
+        Core c = fresh();
+        disk.put(a, "0"); disk.put(b, "other");
+        c.open(a); io.hold = true;
+        for (int i = 0; i < 200; i++) c.edit(0, 0, "" + i, "" + (i + 1));
+        ok("rapid edits share one waiting draft", io.q.size() == 1, io.q.size());
+        c.open(a); c.edit(0, 0, "200", "latest"); io.run();
+        ok("a queued reopen sees the latest edit", text(c).equals("latest"), text(c));
+        c = again(); c.open(a);
+        ok("that edit also survives restart", text(c).equals("latest"), text(c));
+        io.hold = true; c.open(a); c.edit(0, 0, "latest", "late"); io.run();
+        ok("even the first edit after a queued reopen is visible", text(c).equals("late"), text(c));
+        io.hold = true;
+        c.edit(0, 0, "late", "typo"); c.step(true); c.save(false); io.run();
+        ok("undo replaces the pending snapshot too", "late".equals(disk.f.get(a)), disk.f);
+
+        final List<String> created = new ArrayList<>();
+        final Core writing = new Core(dir, disk, new Core.Out() {
+            public void event(String name, String json) { }
+            public void made(String id) { created.add(id); }
+        }, io, slow);
+        writing.open(a); int previous = writing.turn();
+        disk.during = () -> writing.edit(0, 0, "late", "during copy");
+        io.hold = true; writing.saveAs(copy, a); writing.open(b); io.run();
+        ok("a verified copy starts with its own conversation", created.equals(Collections.singletonList(copy)), created);
+        ok("the previous view cannot read the next note", writing.source(previous, 0, -1) == null, writing.id());
+        c = again(); c.open(a);
+        ok("an edit during a copy does not reappear on the original", text(c).equals("late"), text(c));
+        c.open(copy);
+        ok("that edit goes to the copy after switching notes", text(c).equals("during copy"), text(c));
+        c.save(false);
+        ok("the copy keeps the correct base", "during copy".equals(disk.f.get(copy)), disk.f);
+
+        io.hold = true;
+        for (int i = 1; i <= 100; i++) { c.set("option", "" + i); c.flush(); }
+        ok("only one state write waits for storage", io.q.size() == 1, io.q.size()); io.run();
+        c = again();
+        ok("the newest setting is persisted", c.get("option").equals("100"), c.get("option"));
+
+        c.open(b); io.hold = true;
+        c.open(a); c.open(b); c.edit(0, 0, "other", "latest"); io.run();
+        ok("rapid switches back to the same note see late typing", text(c).equals("latest"), text(c));
+        io.hold = true;
+        c.open(a); c.saveAs("/n/new.md", b); c.edit(0, 0, "latest", "newest"); io.run();
+        ok("a queued copy also sees typing from the previous page", "newest".equals(disk.f.get("/n/new.md")), disk.f);
+        c.open(a); io.hold = true;
+        c.open(a); c.edit(0, 0, "late", "recovered"); disk.f.remove(a); io.run();
+        ok("a late edit survives reopening a missing file", text(c).equals("recovered") && c.id().startsWith("unsaved:"), c.id());
+        c = again(); c.open(a);
+        ok("the missing file's late edit also survives restart", text(c).equals("recovered"), text(c));
+    }
+
+    static void deletedDrafts() throws Exception {
+        String a = "/n/a.md";
+        Core c = fresh(); disk.put(a, "original"); c.open(a);
+        io.hold = true; c.open(a); c.edit(0, 0, "original", "edit"); c.step(true); disk.f.remove(a); io.run();
+        c = again(); c.open(a);
+        ok("an undo before the provider disappears still leaves a recovery copy", text(c).equals("original"), text(c));
+
+        fresh();
+        disk = new Mem() {
+            @Override public void delete(String id) { f.remove(id); if (during != null) during.run(); }
+        };
+        final Core deleting = again();
+        disk.put(a, "original"); deleting.folder("/n", "n"); deleting.open(a);
+        io.hold = true; deleting.remove(a); deleting.edit(0, 0, "original", "archived"); io.run();
+        File[] backups = new File(dir, "deleted").listFiles(f -> !f.getName().endsWith(".name"));
+        ok("the deletion backup contains the queued edit", backups.length == 1
+                && new String(Files.readAllBytes(backups[0].toPath()), StandardCharsets.UTF_8).equals("archived"), ev);
+        disk.put(a, "new occupant"); deleting.open(a);
+        ok("a new file cannot inherit a deleted note's pending edit", text(deleting).equals("new occupant"), text(deleting));
+        deleting.folder("/n", "n");
+        disk.during = () -> deleting.edit(0, 0, "new occupant", "typed during deletion");
+        deleting.remove(a);
+        c = again(); c.open(a);
+        ok("edits newer than the deletion backup remain recoverable", text(c).equals("typed during deletion"), text(c));
+    }
+
+    static void refreshPage() throws Exception {
+        String a = "/n/sub/a.md", image = "/n/sub/pic.png";
+        Core c = fresh(); disk.put(a, "# A\n\n![alt](pic.png)"); c.open(a);
+        String full = c.page(true);
+        ok("an unchanged page omits HTML and a fresh page resends it", c.page().contains("\"html\":{}") && full.equals(c.page(true)), full);
+        disk.put(image, "image"); c.folder("/n", "n");
+        String page = c.page();
+        ok("the folder can resolve a picture after the page was drawn", page.contains("/doc/sub/pic.png"), page);
+        disk.f.remove(image); c.folder("/n", "n"); page = c.page();
+        ok("a disappeared picture is redrawn", !page.contains("\"html\":{}") && !page.contains("/doc/sub/pic.png"), page);
+        disk.put(a, "# Changed"); CoreTest.look(c);
+        page = c.page();
+        ok("external edits invalidate page metadata", page.contains("\"title\":\"Changed\"") && page.contains("\"words\":1"), page);
+        c.edit(0, 0, "# Changed", "# Next"); c.save(false); c.seen(7);
+        page = c.page();
+        ok("reused layout still reports live state", page.contains("\"dirty\":false") && page.contains("\"at\":7") && page.contains("\"undo\":true"), page);
+        disk.put(a, "\0binary"); CoreTest.look(c);
+        ok("an external binary replacement is not loaded", text(c).equals("# Next"), text(c));
+        c.edit(0, 0, "# Next", "# Mine"); c.reload();
+        ok("reload refuses binary data before discarding a draft", text(c).equals("# Mine"), text(c));
+        disk.put(a, "# Next"); c = again(); c.open(a);
+        ok("that draft survives restart", text(c).equals("# Mine"), text(c));
+    }
+
+    static void searchAndRendering() throws Exception {
+        Core c = fresh();
+        String a = "/n/a.md";
+        disk.put(a, "same\n\nsame\n\nthird");
+        c.open(a); c.page();
+        c.edit(2, 2, "same", "other");
+        String page = c.step(true);
+        ok("undo resends the removed duplicate block", page.contains("\"0.1\":\"") && !page.contains("third"), page);
+        c.edit(4, 4, "third", "fourth"); page = c.step(true);
+        ok("a retired block is sent again on undo", page.contains("third") && !page.contains("same"), page);
+        c.close();  // count title updates separately from locating an open file in its folder
+        for (int i = 0; i < 1000; i++) disk.put("/n/n" + i + ".md", "# Title " + i);
+        slow.hold = true;
+        c.folder("/a", "a"); c.folder("/b", "b"); c.folder("/n", "n");
+        ev.clear(); slow.run();
+        ok("superseded walks skip provider access", disk.walks == 1, disk.walks);
+        ok("title updates are batched and the final one is visible", Collections.frequency(ev, "files") <= 7 && c.files().contains("Title 999"), ev);
+        c.open(a);
+        ev.clear(); c.search("third", 1);
+        ok("first search reads the original", ev.toString().contains("\\u003cmark>third"), ev);
+        disk.clock = disk.time.get(a) - 1;  // a provider whose time does not change on a same-length edit
+        c.edit(4, 4, "third", "fresh"); c.save(false); ev.clear(); c.search("fresh", 2);
+        ok("same-size save invalidates cached text even with a coarse clock", ev.toString().contains("fresh"), ev);
+        String[] hit = Core.cut("İstanbul İSTANBUL Café", new String[]{"café"});
+        ok("lowercase expansion keeps offsets in the original text", hit != null && hit[1].equals("Café"), Arrays.toString(hit));
+        hit = Core.cut("İstanbul", new String[]{"i\u0307stanbul"});
+        ok("the expansion may be in the match", hit != null && hit[1].equals("İstanbul"), Arrays.toString(hit));
     }
 }

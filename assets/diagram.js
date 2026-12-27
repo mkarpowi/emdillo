@@ -3,7 +3,7 @@
    how.wide: for what width it is laid out; how.size(text, bold, italic, px): how wide words are; how.math(html): {html, w, h} of a label with formulas;
    how.hex(colour): the same as #rrggbb, or null if there is no such colour. */
 (function(W){
-var how,FS=16,LH=1.24;
+var how,FS=16,LH=1.24,MAX_EDGES=2400,MAX_POINTS=30000;
 function each(l,f){for(var i=0;i<l.length;i++)f(l[i],i)}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function r1(x){return String(Math.round(x*10)/10)}
@@ -94,17 +94,23 @@ function flow(N,E,X,lr,room,up,rough){ // rough: only to see how large it would 
  function rim(b,i,down){if(b<0)return[i];var l=[];each(V,function(v,j){if(under(b,v.box)&&!v[down?'o':'i'].some(function(a){return under(b,V[down?a.v:a.u].box)}))l.push(j)});return l.length?l:[i]}
  each(A,function(a){var e=a.e,b=a.rev?e.bb:e.ba,c=a.rev?e.ba:e.bb;if(!(b>=0)&&!(c>=0))return;each(rim(b>=0?b:-1,a.u,true),function(u){each(rim(c>=0?c:-1,a.v,false),function(v){if(u!==v&&!leads(v,u)){var x={u:u,v:v,len:k};V[u].o.push(x);V[v].i.push(x)}})})});
  var need=V.map(function(v){return v.i.length});each(V,function(v,i){if(!need[i])T.push(i)});for(i=0;i<T.length;i++)each(V[T[i]].o,function(a){if(!--need[a.v])T.push(a.v)});
+ if(T.length!==V.length)oops('These lines cannot be arranged',1);
  function low(v){return most(v.i,function(a){return V[a.u].r+a.len},0)}
  function high(v){var z=1e9;each(v.o,function(a){z=Math.min(z,V[a.v].r-a.len)});return z}
  each(T,function(u){V[u].r=low(V[u])});
- function load(){var w=[];each(V,function(v){w[v.r]=(w[v.r]||0)+v.c+30});each(A,function(a){for(var r=V[a.u].r+1;r<V[a.v].r;r++)w[r]=(w[r]||0)+16});return w}
+ function load(){var w=[],delta=[],gap=0;each(V,function(v){w[v.r]=(w[v.r]||0)+v.c+30});
+  each(A,function(a){var start=V[a.u].r+1,end=V[a.v].r;if(start<end){delta[start]=(delta[start]||0)+16;delta[end]=(delta[end]||0)-16}});
+  for(var r=0;r<w.length;r++){gap+=delta[r]||0;w[r]=(w[r]||0)+gap}return w}
  function tight(w){ // every note as near to its neighbours as it can be; w: and only where there is room
   for(var t=0;t<14;t++)each(t%2?T:T.slice().reverse(),function(u){var v=V[u],h,to=v.r;if(v.o.length>v.i.length){h=high(v);if(h<1e9)to=h}else if(v.i.length>v.o.length)to=low(v);
    if(to!==v.r&&(!w||(w[to]||0)+v.c+30<=room)){if(w){w[v.r]-=v.c+30;w[to]=(w[to]||0)+v.c+30}v.r=to}})}
  tight();
+ if(most(V,function(v){return v.r},0)>MAX_POINTS)oops('This is too large to draw',1);
  if(most(load(),function(x){return x||0},0)>room+30){ // wider than the screen: some of it goes further down
   var far=[],was=V.map(function(v){return v.r}),done=[],left=V.length,r,wide,l,open1;each(T.slice().reverse(),function(u){far[u]=most(V[u].o,function(a){return far[a.v]+a.len},0)});
-  for(r=0;left;r+=k){open1=0;each(A,function(a){if(done[a.u]&&!done[a.v])open1++});wide=open1*8;
+  // Keep most of each row for nodes. In a wide fan, reserving room for every
+  // outgoing line can force one child per row and a quadratic number of bends.
+  for(r=0;left;r+=k){open1=0;each(A,function(a){if(done[a.u]&&!done[a.v])open1++});wide=Math.min(open1*8,room/3);
    l=by(T.filter(function(u){return !done[u]&&was[u]<=r&&V[u].i.every(function(a){return done[a.u]&&V[a.u].r+a.len<=r})}),function(u){return -far[u]});
    l=l.filter(function(u,j){if(j&&wide+V[u].c+30>room)return false;wide+=V[u].c+30;return true});each(l,function(u){V[u].r=r;done[u]=1;left--})}
   tight(load())}
@@ -116,13 +122,14 @@ function flow(N,E,X,lr,room,up,rough){ // rough: only to see how large it would 
  var lo=[],hi=[];each(V,function(v){each(chain(v.box),function(b){lo[b]=Math.min(lo[b]===undefined?1e9:lo[b],v.r);hi[b]=Math.max(hi[b]||0,v.r)})});
  function home(a,r){var cu=chain(V[a.u].box),cv=chain(V[a.v].box),i;for(i=0;i<cu.length&&cv.indexOf(cu[i])<0;i++)if(r<=hi[cu[i]])return cu[i];for(i=0;i<cv.length&&cu.indexOf(cv[i])<0;i++)if(r>=lo[cv[i]])return cv[i];return i<cv.length?cv[i]:-1}
  var S=[];each(A,function(a){var u=V[a.u],v=V[a.v],bu=a.rev?a.e.bb:a.e.ba,bv=a.rev?a.e.ba:a.e.bb,r0=bu>=0?hi[bu]:u.r,r9=bv>=0?lo[bv]:v.r,mid,r,q;if(r9-r0<2||r0<u.r||r9>v.r){r0=u.r;r9=v.r}mid=a.e.lab?r0+1+2*Math.floor(((r9-r0)/2-1)/2):-1;a.p=[a.u];
+  if(V.length+v.r-u.r-1>MAX_POINTS)oops('This is too large to draw',a.e.ln||1);
   for(r=u.r+1;r<v.r;r++){q=r===mid?a.e.lab:null;V.push({c:q?(lr?q.h:q.w)+10:0,m:q?(lr?q.w+12:q.h+6):0,box:home(a,r),r:r,x:0,line:true,lab:!!q});a.p.push(V.length-1);if(q)a.lab=V.length-1}
   a.p.push(a.v);for(r=1;r<a.p.length;r++)S.push([a.p[r-1],a.p[r],V[a.p[r-1]].line?V[a.p[r]].line?8:2:V[a.p[r]].line?2:1])});
  each(X,function(x,b){for(var r=lo[b];r<=hi[b];r++)if(!V.some(function(v){return v.r===r&&chain(v.box).indexOf(b)>=0}))V.push({c:0,m:0,box:b,r:r,x:0,line:true})});
  U=V.map(function(){return[]});Dn=V.map(function(){return[]});each(S,function(s){Dn[s[0]].push(s[1]);U[s[1]].push(s[0])});
  // the order in every rank: as few crossings as can be found
  for(r=0;r<=maxR;r++)L.push([]);
- var seen=[];function visit(v){var q=[v];while(q.length){v=q.pop();if(seen[v])continue;seen[v]=1;L[V[v].r].push(v);q=q.concat(Dn[v].slice().reverse())}}
+ var seen=[];function visit(v){var q=[v];while(q.length){v=q.pop();if(seen[v])continue;seen[v]=1;L[V[v].r].push(v);for(var j=Dn[v].length-1;j>=0;j--)q.push(Dn[v][j])}}
  each(by(V.map(function(v,i){return i}),function(i){return V[i].r}),visit);
  function number(r){each(L[r],function(v,i){pos[v]=i})}
  var score=[];function rate(){var s=[],n=[];each(L,function(l){each(l,function(v,i){each(chain(V[v].box),function(b){s[b]=(s[b]||0)+(i+.5)/l.length;n[b]=(n[b]||0)+1})})});score=s.map(function(x,b){return x/n[b]})}
@@ -135,10 +142,10 @@ function flow(N,E,X,lr,room,up,rough){ // rough: only to see how large it would 
    });return n}
  function pairs(a,b){var n=0;each([U,Dn],function(G){each(G[a],function(p){each(G[b],function(q){if(pos[p]>pos[q])n++;else if(pos[p]<pos[q])n--})})});return n} // more than 0: better the other way round
  function swap(){for(var t=0,on=true;on&&t<8;t++){on=false;each(L,function(l,r){for(var i=0;i+1<l.length;i++)if(V[l[i]].box===V[l[i+1]].box&&pairs(l[i],l[i+1])>0){var x=l[i];l[i]=l[i+1];l[i+1]=x;number(r);on=true}})}}
- each(L,function(l,r){number(r)});rate();if(X.length)each(L,function(l,r){arrange(r,pos.slice())});
+ each(L,function(l,r){number(r)});rate();if(X.length)each(L,function(l,r){arrange(r,pos)});
  var best=1e9,kept=null,idle=0,t;function look(){var c=crossings();if(c<best){best=c;kept=L.map(function(l){return l.slice()});idle=0}else idle++}
  look();for(t=0;t<(rough?8:24)&&idle<7&&best;t++){(function(down){for(var j=1;j<=maxR;j++){var r=down?j:maxR-j,G=down?U:Dn,key=[],z=L[down?r-1:r+1].length;each(L[r],function(v,i){key[v]=G[v].length?(sum(G[v],function(p){return pos[p]})/G[v].length+.5)/z:(i+.5)/L[r].length});arrange(r,key)}})(t%2===0);
-  if(X.length){rate();each(L,function(l,r){arrange(r,pos.slice())})}swap();look()}
+  if(X.length){rate();each(L,function(l,r){arrange(r,pos)})}swap();look()}
  L=kept;each(L,function(l,r){number(r)});
  // places across: lines as straight as they can be, nothing nearer than it should be
  var n0=V.length,x=[],PADL=lr?function(b){return 16+(X[b].t?X[b].t.h+6:0)}:function(){return 16};
@@ -306,7 +313,9 @@ function flowchart(st,room,dir){
   else if(m=/^style\s+(\S+)\s+([\s\S]+)$/.exec(s)){sty.push([m[1],css(m[2])])}
   else if(m=/^linkStyle\s+([\d,\s]+|default)\s+([\s\S]+)$/.exec(s)){a=css(m[2]);if(m[1]==='default')g.all=a;else each(m[1].split(','),function(i){(g.ls=g.ls||{})[+i]=a})}
   else if(/^(click|href|accTitle|accDescr|title)\b/.test(s));
-  else{l=many(s,ln);a=l[0];s=l[1];while(s.trim()){b=link(s,ln);if(!b)oops('I cannot read this: \u201c'+s.trim().slice(0,40)+'\u201d',ln);l=many(b[1],ln);each(a,function(p){each(l[0],function(q){var e={};for(var k in b[0])e[k]=b[0][k];e.ln=ln;e.a=p.n!==undefined?p.n:-1-p.f;e.b=q.n!==undefined?q.n:-1-q.f;g.edges.push(e)})});a=l[0];s=l[1]}}});
+  else{l=many(s,ln);a=l[0];s=l[1];while(s.trim()){b=link(s,ln);if(!b)oops('I cannot read this: \u201c'+s.trim().slice(0,40)+'\u201d',ln);l=many(b[1],ln);
+   if(g.edges.length+a.length*l[0].length>MAX_EDGES||b[0].len>MAX_POINTS)oops('This is too large to draw',ln);
+   each(a,function(p){each(l[0],function(q){var e={};for(var k in b[0])e[k]=b[0][k];e.ln=ln;e.a=p.n!==undefined?p.n:-1-p.f;e.b=q.n!==undefined?q.n:-1-q.f;g.edges.push(e)})});a=l[0];s=l[1]}}});
  if(open1.length)oops('A subgraph has no end',st.length?st[st.length-1][1]:1);
  each(sty,function(x){var i=id[x[0]];if(i!==undefined)for(var k in x[1])g.nodes[i].o[k]=x[1][k];else if(box[x[0]]!==undefined)g.boxes[box[x[0]]].o=x[1]});
  g.nodes=g.nodes.map(function(n){var o={};each(['default'].concat(n.cls),function(c){for(var k in cls[c]||{})o[k]=cls[c][k]});for(var k in n.o)o[k]=n.o[k];var s=node(n.kind,label(n.kind==='start'||n.kind==='end'||n.kind==='bar'?'':n.text,n.kind==='diamond'?135:n.kind==='circle'||n.kind==='ring'?110:g.max||180),o);s.box=n.box;return s});
@@ -477,7 +486,7 @@ function draw1(text,h){
  else if(kind==='mindmap')d=mindmap(text.replace(/^\s*\n/,''));
  else if(kind==='pie')d=pie(st.slice(1),rest);
  else{var e=new Error(/^(gantt|timeline|gitGraph|journey|quadrantChart|xychart|xychart-beta|sankey|sankey-beta|requirementDiagram|C4\w*|block|block-beta|packet|packet-beta|kanban|architecture|architecture-beta|zenuml|radar|radar-beta|treemap|treemap-beta)$/.test(kind)?'This kind of diagram is not drawn yet: '+kind:'It should begin with the kind of diagram, such as \u201cflowchart TD\u201d or \u201csequenceDiagram\u201d');e.line=st[0][1];e.other=true;throw e}
- if(g){d=g();dir=d.dir;if(!d.nodes.length)oops('Nothing is drawn yet',1);if(d.nodes.length>600)oops('This is too large to draw',1);d=graph(d,room);if(/LR|RL/.test(dir)&&d.w>room*1.75){var v=g(0,'TB');v.dir='TB';each(v.boxes,function(b){b.dir=''});v=graph(v,room);if(v.w<=room*1.1)d=v}} // too long for the screen: rather downwards than too small to read
+ if(g){d=g();dir=d.dir;if(!d.nodes.length)oops('Nothing is drawn yet',1);if(d.nodes.length>600||d.boxes.length>600||d.edges.length>MAX_EDGES)oops('This is too large to draw',1);d=graph(d,room);if(/LR|RL/.test(dir)&&d.w>room*1.75){var v=g(0,'TB');v.dir='TB';each(v.boxes,function(b){b.dir=''});v=graph(v,room);if(v.w<=room*1.1)d=v}} // too long for the screen: rather downwards than too small to read
  }catch(e){if(e.line)e.line+=skip;throw e}
  var t=title?label(title,Math.max(d.w,240),18,true):null,th=t?t.h+18:0,w=Math.ceil(Math.max(d.w,t?t.w:0)+4),hh=Math.ceil(d.h+th+4);
  return{kind:kind,w:w,h:hh,svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+w+' '+hh+'" role="img">'+(t?words(t,w/2,t.h/2+2,'t'):'')+'<g transform="translate('+r1((w-d.w)/2)+' '+r1(th+2)+')">'+d.svg+'</g></svg>'}}

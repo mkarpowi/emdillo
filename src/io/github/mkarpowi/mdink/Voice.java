@@ -23,6 +23,8 @@ final class Voice {
     static final int ASK = 9;
     private final Activity a; private final Core.Out out; private final Core core;
     private SpeechRecognizer ears;
+    private Ears listening;
+    private boolean running, closed, asking;
     private TextToSpeech mouth;
     private int hearing, saying;  // the number of the turn; 0: none
     private String tongue = "";
@@ -38,25 +40,54 @@ final class Voice {
     // ---- listening
 
     void listen(String lang, int n) {
+        if (!running) return;
+        if (hearing != 0) deaf();
         hearing = n; tongue = lang;
-        if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK); return; }
-        if (ears == null) { ears = SpeechRecognizer.createSpeechRecognizer(a); ears.setRecognitionListener(new Ears()); }
-        ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+        if (asking) return;
+        try {
+            if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                asking = true;
+                a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK);
+                return;
+            }
+            if (ears == null) ears = SpeechRecognizer.createSpeechRecognizer(a);
+            listening = new Ears();
+            ears.setRecognitionListener(listening);
+            ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+        } catch (RuntimeException e) {
+            asking = false;
+            retire();
+            heard(null, "The microphone is not available");
+        }
     }
 
     void asked(boolean yes) {
+        if (!asking) return;
+        asking = false;
         int n = hearing;
-        if (n == 0) return;
-        if (yes) { listen(tongue, n); return; }
         hearing = 0;
+        if (!running || n == 0) return;
+        if (yes) { listen(tongue, n); return; }
         out.event("ear", Json.of("n", n, "end", true, "no", true, "why", "Inkwell may not use the microphone. You can allow it in Android's settings"));  // no: it is not to be tried again by itself
     }
 
-    void deaf() { hearing = 0; if (ears != null) ears.cancel(); }
+    // A cancelled recognizer can still deliver callbacks. Never reuse it for another phrase.
+    private void retire() {
+        listening = null;
+        SpeechRecognizer old = ears;
+        ears = null;
+        if (old != null) {
+            try { old.cancel(); } catch (RuntimeException e) { /* the service may already have gone */ }
+            try { old.destroy(); } catch (RuntimeException e) { /* its callbacks are invalid either way */ }
+        }
+    }
+
+    void deaf() { hearing = 0; retire(); }
 
     private void heard(String got, String why) {
         int n = hearing;
+        listening = null;
         hearing = 0;
         if (n != 0) out.event("ear", Json.of("n", n, "got", got, "end", true, "why", why));
     }
@@ -64,11 +95,16 @@ final class Voice {
     private final class Ears implements RecognitionListener {
         private String best(Bundle b) { List<String> l = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); return l == null || l.isEmpty() ? "" : l.get(0); }
 
-        @Override public void onPartialResults(Bundle b) { if (hearing != 0 && !best(b).isEmpty()) out.event("ear", Json.of("n", hearing, "got", best(b))); }
-        @Override public void onResults(Bundle b) { heard(best(b), null); }
+        @Override public void onPartialResults(Bundle b) {
+            if (listening != this) return;
+            String s = best(b);
+            if (s != null && !s.isEmpty()) out.event("ear", Json.of("n", hearing, "got", s));
+        }
+        @Override public void onResults(Bundle b) { if (listening == this) heard(best(b), null); }
         @Override public void onError(int e) {
+            if (listening != this) return;
             if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) { heard(null, null); return; }  // nobody spoke
-            if (ears != null) { ears.destroy(); ears = null; }
+            retire();
             heard(null, e == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || e == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ? "This device does not understand speech in this language yet"
                     : e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || e == SpeechRecognizer.ERROR_SERVER ? "The device's speech service cannot be reached"
                     : e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Inkwell may not use the microphone. You can allow it in Android's settings" : "The microphone is not available (" + e + ")");
@@ -86,25 +122,34 @@ final class Voice {
     private void wake() {
         if (mouth != null) return;
         final int mine = ++mouths;
-        mouth = new TextToSpeech(a, new TextToSpeech.OnInitListener() { @Override public void onInit(int s) {
-            if (mine != mouths) return;
-            begun = true;  // without any speech engine this comes before the line above has ended
-            able = s == TextToSpeech.SUCCESS;
-            for (Runnable r : new Runnable[]{first, asked}) if (r != null) a.runOnUiThread(r);
-            first = asked = null;
+        mouth = new TextToSpeech(a, new TextToSpeech.OnInitListener() { @Override public void onInit(final int s) {
+            a.runOnUiThread(new Runnable() { @Override public void run() {
+                if (mine != mouths) return;
+                begun = true;  // without any speech engine this comes before the constructor has returned
+                able = s == TextToSpeech.SUCCESS;
+                for (Runnable r : new Runnable[]{first, asked}) if (r != null) r.run();
+                first = asked = null;
+            } });
         } });
     }
 
     void speak(final String text, final String lang, final int n) {
+        if (!running) return;
+        if (saying != 0) quiet();
         saying = n;
         wake();
-        if (begun && !able) { spoken(n); return; }
-        final Runnable go = new Runnable() { @Override public void run() { new Thread("tongue") { @Override public void run() {
-            final Locale l = guess(text, Locale.forLanguageTag(lang));
-            final android.speech.tts.Voice v = chosen(l);
-            a.runOnUiThread(new Runnable() { @Override public void run() { say(text, l, v, n); } });
-        } }.start(); } };
-        if (able) go.run(); else first = go;
+        final int mine = ++goes;
+        final TextToSpeech engine = mouth;
+        final Runnable go = new Runnable() { @Override public void run() {
+            if (mine != goes || engine != mouth) return;
+            if (!able || text.isEmpty()) { spoken(n); return; }
+            new Thread("tongue") { @Override public void run() {
+                final Locale l = guess(text, Locale.forLanguageTag(lang));
+                final android.speech.tts.Voice v = chosen(engine, l);
+                a.runOnUiThread(new Runnable() { @Override public void run() { if (mine == goes) say(text, 0, l, v, n); } });
+            } }.start();
+        } };
+        if (begun) go.run(); else first = go;
     }
 
     /** A text is read in its own language, whichever one is being spoken. */
@@ -118,41 +163,50 @@ final class Voice {
 
     /** Which voices can read this language? The answer comes as an event. */
     void voices(final String lang) {
+        if (!running) return;
         wake();
-        final Runnable go = new Runnable() { @Override public void run() { new Thread("voices") { @Override public void run() {
-            List<Voices.One> l = new ArrayList<>();
-            for (android.speech.tts.Voice v : all()) l.add(new Voices.One(v.getName(), v.getLocale(), v.getQuality(), v.isNetworkConnectionRequired()));
-            out.event("voices", Json.of("lang", lang, "all", Json.raw(Voices.list(l, Locale.forLanguageTag(lang)))));
-        } }.start(); } };
+        final TextToSpeech engine = mouth;
+        final Runnable go = new Runnable() { @Override public void run() {
+            if (!running || engine != mouth) return;
+            if (!able) { out.event("voices", Json.of("lang", lang, "all", Json.raw("[]"))); return; }
+            new Thread("voices") { @Override public void run() {
+                List<Voices.One> l = new ArrayList<>();
+                for (android.speech.tts.Voice v : all(engine)) l.add(new Voices.One(v.getName(), v.getLocale(), v.getQuality(), v.isNetworkConnectionRequired()));
+                final String choices = Json.of("lang", lang, "all", Json.raw(Voices.list(l, Locale.forLanguageTag(lang))));
+                a.runOnUiThread(new Runnable() { @Override public void run() { if (engine == mouth) out.event("voices", choices); } });
+            } }.start();
+        } };
         if (begun) go.run(); else asked = go;
     }
 
     /** Those that are on the device, or need nothing but the internet. */
-    private List<android.speech.tts.Voice> all() {
+    private static List<android.speech.tts.Voice> all(TextToSpeech m) {
         List<android.speech.tts.Voice> l = new ArrayList<>();
-        TextToSpeech m = mouth;
         try {
-            Set<android.speech.tts.Voice> s = m == null || !able ? null : m.getVoices();
+            Set<android.speech.tts.Voice> s = m.getVoices();
             if (s != null) for (android.speech.tts.Voice v : s) if (v != null && (v.getFeatures() == null || !v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) l.add(v);
         } catch (RuntimeException e) { /* an engine that cannot say: then there is only its usual voice */ }
         return l;
     }
 
     /** The voice that was chosen for this language, if it is still there. */
-    private android.speech.tts.Voice chosen(Locale l) {
+    private android.speech.tts.Voice chosen(TextToSpeech m, Locale l) {
         String code = core.get("talk.read." + l.getLanguage());
-        if (!code.isEmpty()) for (android.speech.tts.Voice v : all()) if (v.getName().equals(code)) return v;
+        if (!code.isEmpty()) for (android.speech.tts.Voice v : all(m)) if (v.getName().equals(code)) return v;
         return null;
     }
 
     /** Android's own page for voices: other engines, and more voices to download. */
     void more(String lang) {
+        if (!running) return;
         try { away = lang; a.startActivity(new Intent("com.android.settings.TTS_SETTINGS")); }
         catch (ActivityNotFoundException | SecurityException e) { away = null; out.event("problem", Json.quote("Open Android's settings and search for text-to-speech")); }
     }
 
     /** Inkwell is in front again. If the voices were being looked after, the engine may be another one now. */
     void back() {
+        if (closed) return;
+        running = true;
         if (away == null) return;
         String l = away;
         away = null;
@@ -160,54 +214,58 @@ final class Voice {
         voices(l);
     }
 
-    private void hold() { if (mouth != null) mouth.shutdown(); mouth = null; first = asked = null; begun = able = false; mouths++; }
+    private void hold() {
+        mouths++; goes++; saying = 0;
+        if (mouth != null) mouth.shutdown();
+        mouth = null; first = asked = null; begun = able = false;
+    }
 
-    private void say(final String text, final Locale l, final android.speech.tts.Voice v, final int n) {
+    private void say(String text, int from, Locale l, android.speech.tts.Voice v, int n) {
         if (saying != n || mouth == null) return;
-        if (!able) { spoken(n); return; }
-        if ((v == null || mouth.setVoice(v) != TextToSpeech.SUCCESS) && mouth.isLanguageAvailable(l) >= TextToSpeech.LANG_AVAILABLE) mouth.setLanguage(l);
-        final List<String> parts = cut(text, 1500);
-        final String own = ++goes + ":";
-        mouth.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+        boolean chosen = v != null && mouth.setVoice(v) == TextToSpeech.SUCCESS;
+        if (!chosen && mouth.setLanguage(l) < TextToSpeech.LANG_AVAILABLE) { spoken(n); return; }
+        chunk(text, from, l, chosen, n);
+    }
+
+    /** Keep one utterance in flight, so even a long note can be interrupted immediately. */
+    private void chunk(final String text, final int from, final Locale l, final boolean chosen, final int n) {
+        final int to = Voices.until(text, from), mine = ++goes;
+        final String own = String.valueOf(mine);
+        UtteranceProgressListener listener = new UtteranceProgressListener() {
             private void end(String id, final boolean bad) {
-                if (id == null || !id.startsWith(own)) return;
-                final int i = Integer.parseInt(id.substring(own.length()));
-                if (bad && v != null || i == parts.size() - 1) a.runOnUiThread(new Runnable() { @Override public void run() {
-                    if (!own.equals(goes + ":")) return;
-                    if (bad && v != null) say(join(parts, i), l, null, n);  // such as one that needs the internet, without it: the usual voice reads on
+                if (!own.equals(id)) return;
+                a.runOnUiThread(new Runnable() { @Override public void run() {
+                    if (mine != goes || saying != n) return;
+                    if (bad && chosen) say(text, from, l, null, n);  // retry just the unread text with the usual voice
+                    else if (!bad && to < text.length()) chunk(text, to, l, chosen, n);
                     else spoken(n);
                 } });
             }
             @Override public void onStart(String id) { }
             @Override public void onDone(String id) { end(id, false); }
             @Override public void onError(String id) { end(id, true); }
-        });
-        mouth.stop();
-        for (int i = 0; i < parts.size(); i++) if (mouth.speak(parts.get(i), TextToSpeech.QUEUE_ADD, null, own + i) != TextToSpeech.SUCCESS) { if (v != null) say(join(parts, i), l, null, n); else spoken(n); return; }
+        };
+        mouth.setOnUtteranceProgressListener(listener);
+        if (mouth.speak(text.substring(from, to), TextToSpeech.QUEUE_ADD, null, own) != TextToSpeech.SUCCESS) listener.onError(own);
     }
 
-    private static String join(List<String> l, int from) { StringBuilder b = new StringBuilder(); for (String s : l.subList(from, l.size())) b.append(s); return b.toString(); }
-
-    /** Long texts in parts that end where a sentence does. */
-    private static List<String> cut(String s, int most) {
-        List<String> l = new ArrayList<>();
-        while (s.length() > most) {
-            int i = Math.max(Math.max(s.lastIndexOf(". ", most), s.lastIndexOf("? ", most)), s.lastIndexOf("! ", most)) + 1;
-            if (i < most / 3) i = Math.max(s.lastIndexOf(' ', most), most / 3);
-            l.add(s.substring(0, i));
-            s = s.substring(i);
-        }
-        l.add(s);
-        return l;
+    private void spoken(int n) {
+        if (saying != n || n == 0) return;
+        saying = 0;
+        mouth.setOnUtteranceProgressListener(null);
+        out.event("spoke", Json.of("n", n));
     }
 
-    private void spoken(int n) { if (saying == n && n != 0) { saying = 0; out.event("spoke", Json.of("n", n)); } }
+    void quiet() {
+        goes++; saying = 0; first = null;
+        if (mouth != null && able) { mouth.setOnUtteranceProgressListener(null); mouth.stop(); }
+    }
 
-    void quiet() { saying = 0; first = null; if (mouth != null && able) mouth.stop(); }
+    void stop() { running = false; deaf(); quiet(); }
 
     void close() {
-        hearing = saying = 0;
-        if (ears != null) { ears.destroy(); ears = null; }
+        closed = true;
+        stop();
         hold();
     }
 }

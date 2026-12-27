@@ -85,8 +85,9 @@ final class Markdown {
     // ---- formulas
 
     private static final class InlineMath implements InlineContentParserFactory, InlineContentParser {
+        private Scanner noParen, noBracket;
         @Override public Set<Character> getTriggerCharacters() { return new HashSet<>(Arrays.asList('$', '\\')); }
-        @Override public InlineContentParser create() { return this; }
+        @Override public InlineContentParser create() { return new InlineMath(); }
 
         @Override public ParsedInline tryParse(InlineParserState state) {
             Scanner s = state.scanner();
@@ -94,41 +95,44 @@ final class Markdown {
             if (s.next('\\')) {  // \( ... \) and \[ ... \]
                 boolean display = s.peek() == '[';
                 if (!display && s.peek() != '(') return ParsedInline.none();
+                // A failed search already reached the end of this paragraph. Other paragraphs have their own scanner.
+                if (s == (display ? noBracket : noParen)) return ParsedInline.none();
                 s.next();
                 char close = display ? ']' : ')';
                 Position a = s.position();
-                while (s.hasNext()) {
+                while (s.find('\\') >= 0) {
                     Position z = s.position();
-                    if (s.next('\\')) {
-                        if (s.next(close)) return display && !formula(s.getSource(a, z).getContent()) ? ParsedInline.none() : made(s, a, z, display);
-                        s.next();
-                    } else s.next();
+                    s.next();
+                    if (s.next(close)) return display && !formula(s.getSource(a, z).getContent()) ? ParsedInline.none() : made(s, a, z, display);
+                    if (s.hasNext()) s.next();
                 }
+                if (display) noBracket = s; else noParen = s;
                 return ParsedInline.none();
             }
+            if (before == '$') return ParsedInline.none();
             int n = s.matchMultiple('$');
-            if (n > 2 || before == '$') return ParsedInline.none();
+            if (n > 2) return ParsedInline.none();
             boolean display = n == 2;
             if (!display && (s.peek() == ' ' || s.peek() == '\n' || s.peek() == '\t')) return ParsedInline.none();
             Position a = s.position();
             char last = 0;
             while (s.hasNext()) {
-                Position z = s.position();
                 char c = s.peek();
                 if (c == '\\') {
                     s.next(); last = '\\';
                     if (s.hasNext()) s.next();
                     continue;
                 }
-                s.next();
                 if (c == '$') {
+                    Position z = s.position();
+                    s.next();
                     if (display) {
                         if (s.next('$')) return made(s, a, z, true);
                     } else {  // "$5 and $6" is money: a closing dollar has no space before it and no digit after it
                         boolean ends = last != ' ' && last != '\n' && last != '\t' && !(s.peek() >= '0' && s.peek() <= '9');
                         return ends ? made(s, a, z, false) : ParsedInline.none();
                     }
-                }
+                } else s.next();
                 last = c;
             }
             return ParsedInline.none();
@@ -140,7 +144,8 @@ final class Markdown {
         }
     }
 
-    private static boolean formula(String s) { return s.isEmpty() || Character.isWhitespace(s.charAt(0)) || Pattern.compile("\\\\[a-zA-Z]|[\\^=+<>{}]|(?<!\\\\)_").matcher(s).find(); }
+    private static final Pattern FORMULA = Pattern.compile("\\\\[a-zA-Z]|[\\^=+<>{}]|(?<!\\\\)_");
+    private static boolean formula(String s) { return s.isEmpty() || Character.isWhitespace(s.charAt(0)) || FORMULA.matcher(s).find(); }
 
     /** $$ or \[ at the start of a line, up to the line that closes it. */
     private static final class MathStart extends AbstractBlockParserFactory {
@@ -185,12 +190,14 @@ final class Markdown {
 
     static Page page(String text, Links links) {
         Page p = new Page();
-        String[] lines = text.split("\r\n|\r|\n", -1);
-        int skip = header(lines);
+        Lines lines = new Lines(text);
+        String[] front = lines.header();
+        int skip = front.length;
         String body = text;
         if (skip > 0) {  // the same number of lines, so that what follows keeps its place
             StringBuilder b = new StringBuilder(text.length());
-            for (int i = 0; i < lines.length; i++) b.append(i < skip ? "" : lines[i]).append('\n');
+            for (int i = 0; i < skip; i++) b.append('\n');
+            for (String line; (line = lines.next()) != null;) b.append(line).append('\n');
             body = b.toString();
         }
         Node doc = parse(body);
@@ -200,7 +207,7 @@ final class Markdown {
         h.number(doc);
         if (skip > 0) {
             boolean headed = !tops.isEmpty() && tops.get(0) instanceof Heading;
-            p.blocks.add(new Block(0, skip - 1, "f", h.front(fields(lines, skip), !headed)));
+            p.blocks.add(new Block(0, skip - 1, "f", h.front(fields(front, skip), !headed)));
         }
         int last = skip - 1;
         for (Node n : tops) {
@@ -219,11 +226,9 @@ final class Markdown {
     }
 
     /** Should a piece ever fail, its Markdown is shown, and the rest of the page is as usual. */
-    private static String safe(Html h, Node n, String[] lines, int a, int z) {
+    private static String safe(Html h, Node n, Lines lines, int a, int z) {
         try { return h.block(n); } catch (RuntimeException | StackOverflowError e) {
-            StringBuilder b = new StringBuilder();
-            for (int i = a; i <= z && i < lines.length; i++) b.append(lines[i]).append('\n');
-            return "<pre><code>" + escape(b.toString()) + "</code></pre>";
+            return "<pre><code>" + escape(lines.source(a, z)) + "</code></pre>";
         }
     }
 
@@ -234,18 +239,58 @@ final class Markdown {
 
     private static boolean comment(String s) { return s.trim().startsWith("<!--"); }
 
-    /** How many lines the header between --- and --- takes, or 0. */
-    static int header(String[] lines) {
-        if (lines.length < 2 || !lines[0].replace("\uFEFF", "").trim().equals("---")) return 0;
-        boolean key = false;
-        for (int i = 1; i < lines.length && i < 200; i++) {
-            String s = lines[i].trim();
-            if (s.equals("---") || s.equals("...")) return key ? i + 1 : 0;
-            if (i == 1 && s.isEmpty()) return 0;
-            if (lines[i].matches("[^\\s#:-][^:]*:(\\s.*)?")) key = true;
-            else if (!s.isEmpty() && !s.startsWith("#") && !(key && lines[i].matches("(\\s|- ).*"))) return 0;  // a rule, not a header
+    /** Read just the lines needed for a title, front matter or a failed block. */
+    private static final class Lines {
+        private static final String[] NONE = {};
+        private final String text;
+        private int pos, index;
+
+        Lines(String text) { this.text = text; }
+
+        String next() {
+            if (pos > text.length()) return null;
+            int start = pos;
+            while (pos < text.length() && text.charAt(pos) != '\r' && text.charAt(pos) != '\n') pos++;
+            int end = pos++;
+            if (pos < text.length() && text.charAt(end) == '\r' && text.charAt(pos) == '\n') pos++;
+            index++;
+            return text.substring(start, end);
         }
-        return 0;
+
+        String[] header() {
+            String first = next();
+            if (first.replace("\uFEFF", "").trim().equals("---")) {
+                List<String> front = new ArrayList<>();
+                front.add(first);
+                boolean key = false;
+                while (front.size() < 200) {
+                    String line = next();
+                    if (line == null) break;
+                    front.add(line);
+                    String s = line.trim();
+                    if (s.equals("---") || s.equals("...")) {
+                        if (key) return front.toArray(new String[0]);
+                        break;
+                    }
+                    if (front.size() == 2 && s.isEmpty()) break;
+                    if (line.matches("[^\\s#:-][^:]*:(\\s.*)?")) key = true;
+                    else if (!s.isEmpty() && !s.startsWith("#") && !(key && line.matches("(\\s|- ).*"))) break;
+                }
+            }
+            pos = index = 0;
+            return NONE;
+        }
+
+        String source(int a, int z) {
+            if (index > a) pos = index = 0;
+            StringBuilder b = new StringBuilder();
+            while (index <= z) {
+                String line = next();
+                if (line == null) break;
+                if (index > a) b.append(line).append('\n');
+            }
+            return b.toString();
+        }
     }
 
     static Map<String, String> fields(String[] lines, int skip) {
@@ -282,21 +327,30 @@ final class Markdown {
         return n instanceof Paragraph && n.getNext() == null ? new Html(Links.NONE, new Page()).children(n) : escape(s);
     }
 
+    private static final Pattern TITLE = Pattern.compile(" {0,3}#{1,2}\\s+"), UNDERLINE = Pattern.compile("={3,}\\s*");
+
     /** The title of a document, from its first lines: the header's, or the first heading. */
     static String title(String text) {
-        String[] lines = text.split("\r\n|\r|\n", -1);
-        int skip = header(lines);
-        if (skip > 0) {
-            Map<String, String> f = fields(lines, skip);
+        Lines lines = new Lines(text);
+        String[] front = lines.header();
+        if (front.length > 0) {
+            Map<String, String> f = fields(front, front.length);
             for (String k : f.keySet()) if (k.equalsIgnoreCase("title") && !f.get(k).isEmpty()) return f.get(k);
         }
         boolean fence = false;
-        for (int i = skip; i < lines.length; i++) {
-            if (lines[i].startsWith("```") || lines[i].startsWith("~~~")) fence = !fence;
+        Matcher heading = TITLE.matcher(""), underline = UNDERLINE.matcher("");
+        String previous = null;
+        for (String line; (line = lines.next()) != null;) {
+            if (previous != null && underline.reset(line).matches() && !previous.trim().isEmpty()) return previous.trim();
+            if (line.startsWith("```") || line.startsWith("~~~")) fence = !fence;
+            previous = fence ? null : line;
             if (fence) continue;
-            Matcher m = Pattern.compile(" {0,3}#{1,2}\\s+(.*?)\\s*#*\\s*").matcher(lines[i]);
-            if (m.matches() && !m.group(1).isEmpty()) return m.group(1);
-            if (i + 1 < lines.length && !lines[i].trim().isEmpty() && lines[i + 1].matches("={3,}\\s*")) return lines[i].trim();
+            if (heading.reset(line).lookingAt()) {
+                String t = line.substring(heading.end()).trim();
+                int end = t.length();
+                while (end > 0 && t.charAt(end - 1) == '#') end--;
+                if (end > 0) return end < t.length() && Character.isWhitespace(t.charAt(end - 1)) ? t.substring(0, end).trim() : t;
+            }
         }
         return "";
     }

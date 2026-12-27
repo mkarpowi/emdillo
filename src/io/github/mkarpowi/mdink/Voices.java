@@ -12,6 +12,21 @@ import java.util.MissingResourceException;
 
 /** The device's voices, put in order and given names. Speech engines have only codes for them, such as en-us-x-iol-local. */
 final class Voices {
+    /** End of the next utterance. Look back only in this chunk, preferring a complete sentence. */
+    static int until(String text, int start) {
+        int limit = Math.min(start + 1500, text.length());
+        if (limit == text.length()) return limit;
+        int space = -1;
+        for (int i = limit; i >= start + 500; i--) {
+            if (!Character.isWhitespace(text.charAt(i))) continue;
+            if (space < 0) space = i;
+            char c = text.charAt(i - 1);
+            if (c == '.' || c == '?' || c == '!') return i;
+        }
+        if (space >= 0) return space;
+        return Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : limit;
+    }
+
     static final class One {
         final String code; final Locale place; final int quality; final boolean far;  // far: made on its maker's computers
         One(String code, Locale place, int quality, boolean far) { this.code = code; this.place = place; this.quality = quality; this.far = far; }

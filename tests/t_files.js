@@ -41,4 +41,21 @@ window.innerWidth=400;wfire('resize');panel(true);press('Start here');ok('small 
 // many
 for(i=0;i<300;i++)rpc('write','reviews/deep/n'+i+'.md','# Note '+i+'\n');rpc('folder');App.set('tree','');tree={p:{}};App.open(rpc('path','README.md'));tick();panel(true);ok('many notes: folders are shut',!/Note 1/.test(names())&&/deep/.test(names())===false&&/reviews/.test(names()),names().slice(0,200));press('reviews');press('deep');ok('a long list is drawn bit by bit',id('list').children.length<200&&id('list').children.length>=120,id('list').children.length);
 id('list').scrollTop=1000;id('list').clientHeight=600;id('list').scrollHeight=2000;id('list').fire('scroll');ok('and goes on as one scrolls',id('list').children.length>=200,id('list').children.length);App.open(rpc('path','reviews/deep/n290.md'));tick();ok('the open note is always drawn',!!theRow('Note 290')&&theRow('Note 290').classList.contains('on'),id('list').children.length);
+var search1=App.search,requests=[];App.search=function(q){requests.push(q)};
+asks1('note');ok('a new search starts with a single page after a deep scroll',id('list').children.length===120,id('list').children.length);
+id('list').scrollTop=400;window.on('found',{n:seeking,l:[],done:false});ok('results arrive without jumping back to the top',id('list').scrollTop===400);
+id('q').value='another';id('q').fire('input');ok('typing cancels the last scan immediately',requests.join()==='note,',requests);
+window.on('folder');tick();ok('a pending query does not run in another folder',requests.join()==='note,',requests);App.search=search1;window.on('files');
 id('w-m').click();pickOne('Close all folders');ok('all shut at once',!/Note/.test(names())&&/reviews/.test(names()),names().slice(0,100));
+// A folder hit opens the same text in the page, even after a letter that grows on lowercasing.
+rpc('write','spelling.md','# A&**B**\n\nİstanbul **CAFÉ** so *İ*stanbul **END**\n');rpc('folder');tick();panel(true);
+asks1('a&b');ok('search the title as shown, across markup',/1 note is called that/.test(id('list').textContent),rowsNow());
+asks1('amp');ok('the HTML spelling is not in the title',!/note is called that/.test(id('list').textContent),rowsNow());
+var lower1=String.prototype.toLowerCase; // MuJS uses simple lowercase. Supply the browser expansion for this test.
+if('İ'.toLowerCase().length===1)String.prototype.toLowerCase=function(){return lower1.call(String(this).replace(/İ/g,'i\u0307'))};
+asks1('café');id('list').querySelectorAll('.cut')[0].parentNode.click();tick();
+ok('opening the hit marks the original letters',hits.length===1&&hits[0].toString()==='CAFÉ',hits.join());
+id('fi').value='café so İstanbul';id('fi').fire('input');ok('a hit can span emphasis and another expansion',hits.length===1&&hits[0].toString()==='CAFÉ so İstanbul',hits.join());
+id('fi').value='i';id('fi').fire('input');ok('even a partial hit covers the whole letter',hits.length===2&&hits.join()==='İ,İ',hits.join());
+id('fi').value='end';id('fi').fire('input');ok('a hit after both expansions can end the note',hits.length===1&&hits[0].toString()==='END',hits.join());
+String.prototype.toLowerCase=lower1;
