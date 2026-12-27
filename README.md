@@ -19,7 +19,7 @@ These [interface previews](publication/art/README.md) use the offline editor in 
 
 Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account or remove your Claude key, do so in the full edition before installing the offline edition.
 
-[Download Emdillo 0.4.5 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.4.5/emdillo-0.4.5.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.4.5) · [Security review](publication/android-security.md) · [Build and test](#build-and-test)
+[Download Emdillo 0.5.0 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.5.0/emdillo-0.5.0.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.5.0) · [Security review](publication/android-security.md) · [Build and test](#build-and-test)
 
 ## Reading and writing
 
