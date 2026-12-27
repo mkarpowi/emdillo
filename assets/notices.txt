@@ -1,4 +1,4 @@
-Emdillo 0.5.0: reads and writes Markdown. MIT licence.
+Emdillo 0.5.1: reads and writes Markdown. MIT licence.
 Files stay where they are; text that is not saved yet is kept inside the app. Emdillo connects to nothing but OpenAI or Anthropic, whichever you choose, and only for Talk, once you have signed in or entered your key: when you ask something, the passage and its note go to ChatGPT or Claude under your own account. Your words and the answers are kept inside the app, for each document, so that the talk can go on later, and are deleted when you sign out or remove the key. ChatGPT and its logo belong to OpenAI, and Claude to Anthropic; neither makes or endorses Emdillo. The microphone is used only while voice is on. The device's own speech service listens and reads aloud; a voice that uses the internet sends its maker the words it reads.
 
 Made with:

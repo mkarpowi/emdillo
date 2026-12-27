@@ -42,7 +42,7 @@ Mark a passage and tap **Talk**, or tap the speech bubble for the whole file. Sa
 You choose who answers, and can change it in Settings at any time:
 
 - **ChatGPT**, on your own Plus or Pro plan, within its limits. Tap **Continue with ChatGPT** and sign in on OpenAI's page in your browser: there is no key to enter and nothing else to install.
-- **Claude**, with an API key of your own, billed by Anthropic to your account there. Tap **Use Claude**, then **Get a key**, and paste it once. Anthropic does not let other apps use a Claude plan directly; the Max, Ultra and Team plans include monthly API credits that you can claim on claude.ai.
+- **Claude**, with an API key of your own, billed by Anthropic to your account there. Tap **Use Claude**, then **Get a key**. On Anthropic's page tap **Create key**, choose **Somewhere else** and, for **Scope**, one workspace; copy the key and paste it into Emdillo once. Anthropic does not let other apps use a Claude plan directly; the Max, Ultra and Team plans include monthly API credits that you can claim on claude.ai.
 
 If you do not want either, **Leave it out** takes it off the screen, and Settings can bring it back.
 

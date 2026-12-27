@@ -146,7 +146,8 @@ public class Features {
         box.setPadding(side, side / 4, side, 0);
         box.addView(e);
         AlertDialog d = new AlertDialog.Builder(app).setTitle("Use Claude")
-                .setMessage("Paste an API key from the Claude Console. What you ask, and this note with it, then goes to Anthropic, and is billed to your account there.\n\nA Claude Max, Ultra or Team plan includes monthly API credits. The key stays on this device, encrypted.")
+                .setMessage("1. Tap Get a key. On Anthropic\u2019s page tap Create key, then Somewhere else.\n2. Name it Emdillo. For Scope pick one workspace, not Organization.\n3. Copy the key, come back and paste it here.\n\n"
+                        + "What you ask, and this note with it, then goes to Anthropic and is billed to your account there. Max, Ultra and Team plans include monthly API credits. The key stays on this device, encrypted.")
                 .setView(box).setNeutralButton("Get a key", null).setNegativeButton("Cancel", null)
                 .setPositiveButton("Use this key", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface x, int i) { enter(e.getText().toString()); } }).create();
         if (d.getWindow() != null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
