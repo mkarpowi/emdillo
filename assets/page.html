@@ -20,12 +20,13 @@
 <button id="pill">Talk</button>
 <section id="talk" hidden><div>
 <div id="k-top"><div id="k-r" role="log" aria-live="polite"></div><button id="k-c"></button><button id="k-n"><svg><use href="#i-x"/></svg><span>Close</span></button><button id="k-ok">Keep it</button></div>
-<div id="k-join" hidden><p>Talk with ChatGPT about this text and watch it change here. It uses your own Plus or Pro plan; you sign in once. What you ask is sent together with this note.</p>
-<button id="k-on"><svg><use href="#i-gpt"/></svg>Continue with ChatGPT</button><div><button id="k-other" hidden>Another account</button><button id="k-not">Leave it out</button></div></div>
+<div id="k-join" hidden><p>Talk about this text and watch it change here. What you ask is sent together with this note.</p>
+<button id="k-on"><svg><use href="#i-gpt"/></svg>Continue with ChatGPT</button><small>On your own Plus or Pro plan. You sign in once.</small>
+<button id="k-cl">Use Claude</button><small>With your own API key, billed by Anthropic.</small><div><button id="k-other" hidden>Another account</button><button id="k-not">Leave it out</button></div></div>
 <div id="k-in"><div id="k-m" hidden><span></span><button id="k-x" aria-label="Not about these words"><svg><use href="#i-x"/></svg></button></div>
 <textarea id="k-q" rows="1" placeholder="What should change? Or ask" enterkeyhint="send" aria-label="Say something"></textarea>
 <div id="k-do"><select id="k-a" aria-label="Model"></select><i></i><button id="k-y" aria-label="Language"></button><button id="k-u"><svg viewBox="0 0 24 24"><path d="M12 3.500a2.500 2.500 0 0 1 2.500 2.500v5a2.500 2.500 0 0 1-5 0V6A2.500 2.500 0 0 1 12 3.500zM6 11a6 6 0 0 0 12 0M12 17v3.500"/><path class="x" d="M4 4l16 16"/></svg></button><button id="k-v"><svg><use href="#i-wave"/></svg><span></span></button><button id="k-go" aria-label="Send"><svg><use href="#i-send"/></svg></button></div></div>
-<div id="k-use"><span><svg><use href="#i-gpt"/></svg>Using ChatGPT plan</span><span>This note is sent with your question</span><button id="k-t">Manage usage</button></div>
+<div id="k-use"><span><svg><use href="#i-gpt"/></svg><span id="k-w">Using ChatGPT plan</span></span><span>This note is sent with your question</span><button id="k-t">Manage usage</button></div>
 </div></section>
 <!-- /Talk -->
 <div id="veil"></div>
@@ -41,7 +42,8 @@
 <div class="row"><button id="privacy">Privacy policy</button></div>
 <!-- Talk -->
 <div class="row" id="m-t"><span>Talk</span><select id="m-o" aria-label="Talk"><option value="">On</option><option value="1">Off, only read and write</option></select></div>
-<div class="row t"><span>ChatGPT</span><button id="m-in"></button></div>
+<div class="row t"><span>With</span><select id="m-k" aria-label="Who answers"><option value="">ChatGPT</option><option value="claude">Claude</option></select></div>
+<div class="row t"><span>Account</span><button id="m-in"></button></div>
 <div class="row t" id="m-r"><span>Model</span><select id="m-a" aria-label="Model"></select></div><div class="row t" id="m-qr"><span>Answers</span><select id="m-q" aria-label="Answers"><option value="quick">Quick</option><option value="careful">Careful, takes longer</option></select></div>
 <div class="row t" id="m-v"><span>You speak</span><select id="m-y" aria-label="The language you speak"></select></div>
 <div class="row t" id="m-u" hidden><span>Voice</span><select id="m-w" aria-label="The voice that reads to you"></select></div><div class="row t" id="m-nr"><button id="m-n">Start a new conversation</button></div>

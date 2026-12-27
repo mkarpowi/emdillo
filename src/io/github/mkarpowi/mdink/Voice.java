@@ -22,7 +22,7 @@ import java.util.Set;
 final class Voice {
     static final int ASK = 9;
     private final Activity a; private final Core.Out out; private final Core core;
-    private final Account account;
+    private final Minds minds;
     private SpeechRecognizer ears;
     private Ears listening;
     private boolean running, closed, asking;
@@ -34,14 +34,14 @@ final class Voice {
     private String away;  // the language whose voices are being looked after in Android's settings
     private boolean begun, able;  // the mouth has answered; and it can speak
 
-    Voice(Activity a, Core.Out out, Core core, Account account) { this.a = a; this.out = out; this.core = core; this.account = account; }
+    Voice(Activity a, Core.Out out, Core core, Minds minds) { this.a = a; this.out = out; this.core = core; this.minds = minds; }
 
     boolean can() { return SpeechRecognizer.isRecognitionAvailable(a); }
 
     // ---- listening
 
     private boolean allowed() {
-        return running && Voices.mayListen(core, owner, account.history());
+        return running && Voices.mayListen(core, owner, minds.owner());
     }
 
     void listen(String lang, int n, String session) {

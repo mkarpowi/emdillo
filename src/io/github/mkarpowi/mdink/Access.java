@@ -7,7 +7,7 @@ final class Access {
     private Access() { }
 
     private static final Pattern AUTHORITY = Pattern.compile("(?:[0-9]{1,10}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}");
-    private static final Pattern SETTING = Pattern.compile("tree|theme|face|order|pin|dock|size\\.(compact|sideways|medium|expanded)|talk\\.(answers|hello|mute|off|tongue|voice|voiceNotice|with|read\\.[a-z]{2,3})");
+    private static final Pattern SETTING = Pattern.compile("tree|theme|face|order|pin|dock|size\\.(compact|sideways|medium|expanded)|talk\\.(answers|claude|hello|mute|off|tongue|voice|voiceNotice|with|read\\.[a-z]{2,3})");
     private static final Pattern FONT = Pattern.compile("(?:font/BaskervilleF-[A-Za-z]+\\.otf|katex/fonts/KaTeX_[A-Za-z0-9_-]+\\.woff2)");
 
     static boolean clean(String text) {
@@ -30,7 +30,7 @@ final class Access {
     }
 
     static boolean readable(String key) {
-        return setting(key) || "folder".equals(key) || "folder.name".equals(key) || "talk.models".equals(key);
+        return setting(key) || "folder".equals(key) || "folder.name".equals(key) || "talk.models".equals(key) || "talk.mind".equals(key);
     }
 
     // Only the root can return HTML. No documents, policies or other bundled files as scripts.

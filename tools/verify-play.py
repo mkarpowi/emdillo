@@ -37,7 +37,8 @@ with ZipFile(stage / "emdillo.aab") as bundle, ZipFile(stage / "emdillo.apk") as
     require(dex == ["base/dex/classes.dex"], "Unexpected bytecode layout")
     code = bundle.read(dex[0])
     require(code == apk.read("classes.dex"), "Different code in the universal APK")
-    for feature in (b"/Gpt;", b"/Talk;", b"/Account;", b"/Voice;", b"/Voices;", b"android/speech/", b"openai.com"):
+    for feature in (b"/Gpt;", b"/Talk;", b"/Account;", b"/Voice;", b"/Voices;", b"android/speech/", b"openai.com",
+                    b"/Chat;", b"/Claude;", b"/Minds;", b"/Vault;", b"anthropic.com"):
         require(feature not in code, f"Unexpected Play integration {feature!r}")
     assets = {p.relative_to(stage).as_posix() for p in (stage / "assets").rglob("*") if p.is_file()}
     require(assets == {n for n in apk.namelist() if n.startswith("assets/")}, "Unexpected or missing APK assets")

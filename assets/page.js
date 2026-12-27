@@ -71,7 +71,7 @@ function figure(e){ // the text of it stays in the page, out of sight
  var r=picture(e.textContent),n=e.nextSibling;if(!n||n.className!=='dg'&&n.className!=='why')n=e.parentNode.insertBefore(make('div'),n);
  if(r.no){n.className='why';n.textContent=r.no;e.classList.remove('drawn')}else{hang(n,r);e.classList.add('drawn')}}
 // <Talk>
-function offered(e){ // a diagram that ChatGPT proposes is seen before it is kept
+function offered(e){ // a diagram that is proposed is seen before it is kept
  var s=fresh1(e),re=/(?:^|\n)[ \t]*(?:```+|~~~+)[ \t]*mermaid[^\n]*\n([\s\S]*?)\n[ \t]*(?:```+|~~~+)/g,m,r;if(!/mermaid/.test(s))return;
  if(!need('dia')){if(need.dia!==3)W.setTimeout(function(){if(talk&&e.parentNode&&!e.querySelectorAll('.dg').length)offered(e)},150);return}
  while(m=re.exec(s)){r=picture(m[1]);if(!r.no)hang(e.appendChild(make('div')),r)}}
@@ -391,7 +391,7 @@ function remove1(f){if(!busy(f))App.remove(f[0])}
 
 var talk=null,barred=false,picked=null;
 // <Talk>
-// ---- talking it through with ChatGPT: mark a passage, or nothing for the whole file; say what should change, watch it change, and keep it or not
+// ---- talking it through with ChatGPT or Claude: mark a passage, or nothing for the whole file; say what should change, watch it change, and keep it or not
 var fading=0,mouths={},
  chat=false,muted=App.get('talk.mute')==='1',left=null,said='',typed='',silent=0,hear=0,speaking=0,turns=0;
 function child(n){while(n&&n.parentNode!==P)n=n.parentNode;return n}
@@ -426,11 +426,14 @@ function free(){var s=W.getSelection&&W.getSelection();if(range()||s&&s.rangeCou
 function marked(){if(!talk){var c=chosen()||picked1();if(c)begin(c);return}point();free();if($('k-join').hidden&&!chat)$('k-q').focus()} // Talk, in Android's own menu
 // the models of this account, the best first
 function models(){try{return JSON.parse(App.get('talk.models')||'[]')}catch(e){return[]}}
-function whom(){var w=App.get('talk.with'),l=models();return !l.length||l.some(function(m){return m[0]===w})?w:l[0][0]}
-function agent(){return whom()+'|'+(App.get('talk.answers')||'quick')}
+function claude(){return App.get('talk.mind')==='claude'}
+function whose(){return claude()?'talk.claude':'talk.with'}
+function whom(){var w=App.get(whose()),l=models();return !l.length||l.some(function(m){return m[0]===w})?w:l[0][0]}
+function agent(){return whom()+'|'+(App.get('talk.answers')||'quick')+(claude()?'|claude':'')}
 function lists(){ // the same choice in the settings and beside the words
  var l=models();$('k-a').hidden=$('m-r').hidden=!l.length;each(['m-a','k-a'],function(i){var e=$(i);e.innerHTML='';each(l,function(m){e.appendChild(choice(m[0],m[1]))});e.value=whom()});
- $('m-in').textContent=App.account()?'Sign out'+(App.email()?' '+App.email():''):'Sign in';
+ $('m-k').value=claude()?'claude':'';$('m-in').textContent=claude()?App.account()?'Remove the key':'Add your API key':App.account()?'Sign out'+(App.email()?' '+App.email():''):'Sign in';
+ $('k-w').textContent=claude()?'Using your Claude key':'Using ChatGPT plan';$('k-use').className=claude()?'own':'';
  $('m-q').value=App.get('talk.answers')||'quick';l=App.ears()?tongues():[];$('m-v').hidden=l.length<2;$('m-y').innerHTML='';
  each(l,function(t){var n=t;try{n=new Intl.DisplayNames([t],{type:'language'}).of(t.slice(0,2))}catch(e){}$('m-y').appendChild(choice(t,n.charAt(0).toUpperCase()+n.slice(1)))});$('m-y').value=tongue();mouth();locks()}
 function reads(){return 'talk.read.'+tongue().split('-')[0]}
@@ -439,7 +442,7 @@ function mouth(){ // who reads aloud: the device's own voices, for the language 
  e.innerHTML='';e.appendChild(choice('','As set in Android'));each(l,function(v){e.appendChild(choice(v[0],v[1]))});e.appendChild(choice('+','More voices…'));e.value=l.some(function(v){return v[0]===k})?k:''}
 function sample(){hush1();deaf();speaking=++turns;App.speak(({en:'This is how I will read to you.',pl:'Tak będę ci czytać.',de:'So werde ich dir vorlesen.',fr:'Voici comment je te ferai la lecture.',es:'Así te voy a leer.',it:'Ecco come leggerò per te.'})[tongue().split('-')[0]]||'1, 2, 3.',tongue(),speaking);signs()}
 function choice(v,t){var o=make('option','',t);o.setAttribute('value',v);return o}
-function locks(){var no=!!(talk&&talk.open);$('m-a').disabled=$('k-a').disabled=$('m-q').disabled=no;$('m-n').disabled=no||!doc||doc.foreign}
+function locks(){var no=!!(talk&&talk.open);$('m-a').disabled=$('k-a').disabled=$('m-q').disabled=$('m-k').disabled=no;$('m-n').disabled=no||!doc||doc.foreign}
 function alone(){flag('alone',App.get('talk.off')==='1');$('m-o').value=App.get('talk.off')} // Emdillo is whole without Talk
 function begin(c){ // without a passage: the whole file
  var r;if(!doc||doc.foreign||talk||has('alone'))return;if(ed){leave();if(ed)return}
@@ -491,23 +494,30 @@ function signs(){
  m.hidden=!chat;$('k-do').className=chat?'vox':'';m.className=muted?'off':'';m.setAttribute('aria-label',muted?'The microphone is off. Turn it on (Ctrl+M)':'The microphone is on. Turn it off (Ctrl+M)');
  l=tongues();$('k-y').textContent=tongue().slice(0,2).toUpperCase();$('k-y').hidden=!chat||l.length<2}
 function account(x){ // what became of signing in or out
- var g=talk;if(x.coming||x.yet){if(g&&!App.account())tell(x.coming?'Signing you in…':'You are not signed in yet.');return}lists();
+ var g=talk;if(!!x.claude!==claude())return; // of the one that is not asked now
+ if(x.coming||x.yet){if(x.claude&&!g)say('Trying the key…');else if(g&&(x.claude||!App.account()))tell(x.claude?'Trying the key…':x.coming?'Signing you in…':'You are not signed in yet.');return}lists();
  if(x.why){if(g){join(!App.account());tell(x.why+'.',true)}else say(x.why+'.',null,true);return}
+ if(x.claude&&!x['in']){if(g)join(true);say('The key is gone from this device, and what you talked about with it. To stop the key itself, delete it at Anthropic.',[['Open the page',function(){App.go(KEYS)}]],true);return}
  if(!x['in']){if(g)join(true);say(x.told?'Signed out. What you talked about is forgotten here.':'Signed out here, but ChatGPT could not be told. You can disconnect Emdillo in its settings.',x.told?null:[['Open them',usage]],true);return}
  if(g){tell('');join(false);listen();if(!chat)$('k-q').focus()}
+ if(x.claude){say('Claude answers now. What you ask is billed to your Anthropic account.',[['Got it',function(){}],['See usage',usage]],true);return}
  if(App.get('talk.hello')!=='1'){App.set('talk.hello','1');say('You’re using your ChatGPT plan. What you ask here counts toward it; you can manage that in ChatGPT’s settings.',[['Got it',function(){}],['Manage usage',usage]],true)}
  else say('Signed in'+(x.email?' as '+x.email:'')+'.')}
-function usage(){App.go('https://chatgpt.com/settings/usage')}
-function signin(other){if(talk)tell('Waiting for you to sign in…');App.signIn(!!other)}
+var KEYS='https://platform.claude.com/keys/api-keys';
+function usage(){App.go(claude()?'https://platform.claude.com/spending/billing':'https://chatgpt.com/settings/usage')}
+function signin(other){if(claude()){App.key();return}if(talk)tell('Waiting for you to sign in…');App.signIn(!!other)}
+function mind(w){ // who answers from now on; the new one is told everything, and starts its own conversation
+ var g=talk;if(g&&g.open){lists();return}if(claude()!==(w==='claude')){if(g)voice(false);say('');App.mind(w)}lists();App.models();if(g){tell('');$('k-t').className='';join(!App.account())}}
+function with1(w,other){mind(w);if(other||!App.account())signin(other)}
 each(['pill','b-talk'],function(i){$(i).addEventListener('mousedown',function(ev){ev.preventDefault()})});
 on2('pill',function(){var c=chosen()||picked1();if(c)begin(c)});on2('b-talk',function(){if(talk)end(false);else begin(ed&&ed.t.selectionStart===ed.t.selectionEnd?null:chosen()||picked1())});
 on2('k-go',send);on2('k-ok',function(){end(true)});on2('k-n',function(){end(false)});
-each(['m-a','k-a'],function(i){$(i).addEventListener('change',function(){App.set('talk.with',$(i).value);lists()})});$('m-q').addEventListener('change',function(){App.set('talk.answers',$('m-q').value)});
+each(['m-a','k-a'],function(i){$(i).addEventListener('change',function(){App.set(whose(),$(i).value);lists()})});$('m-q').addEventListener('change',function(){App.set('talk.answers',$('m-q').value)});
 $('m-y').addEventListener('change',function(){App.set('talk.tongue',$('m-y').value);mouth();App.voices(tongue());signs();if(chat)voice(true)});
 $('m-w').addEventListener('change',function(){var v=$('m-w').value;if(v==='+'){mouth();App.more(tongue())}else{App.set(reads(),v);sample()}});
 on2('m-n',function(){sheet(false);if(doc&&App.fresh(doc.turn)){if(talk)tell('This is a new conversation.');else say('The next Talk about this document starts from nothing.')}});
 on2('k-x',function(){words(null);free()});on2('k-c',function(){var g=talk;g.at=(g.at+1)%g.parts.length;see(g.parts[g.at].e);signs()});
-on2('k-on',function(){signin()});on2('k-other',function(){signin(true)});on2('k-t',usage);on2('m-in',function(){if(App.account()){if(talk)end(false);App.signOut()}else signin()});
+on2('k-on',function(){with1('')});on2('k-cl',function(){with1('claude')});on2('k-other',function(){with1('',true)});$('m-k').addEventListener('change',function(){mind($('m-k').value);if(claude()&&!App.account())signin()});on2('k-t',usage);on2('m-in',function(){if(App.account()){if(talk)end(false);App.signOut()}else signin()});
 on2('k-not',function(){end(false);App.set('talk.off','1');alone();say('Talk is off. Settings can turn it on.')});
 $('m-o').addEventListener('change',function(){App.set('talk.off',$('m-o').value);if(talk&&$('m-o').value)end(false);alone();lists()});
 $('k-q').addEventListener('input',function(){if(chat&&!muted)voice(false);signs()}); // typing: then by hand, unless the microphone is off anyway
@@ -544,7 +554,7 @@ on2('k-v',function(){
  var current=talk;if(!current)return;if(speaking){hush1();listen();signs();return}
  function toggleVoice(){if(current!==talk||D.hidden||!$('k-join').hidden)return;if(!chat&&muted)mute(false);voice(!chat);App.set('talk.voice',chat?'1':'')}
  if(!chat&&App.get('talk.voiceNotice')!=='1'){
-  ask('Voice sends your spoken questions and this note to OpenAI automatically. Android speech services may process audio and text online. Listening resumes after each reply.',
+  ask('Voice sends your spoken questions and this note to '+(claude()?'Anthropic':'OpenAI')+' automatically. Android speech services may process audio and text online. Listening resumes after each reply.',
     [['Use voice',function(){if(talk!==current||chat||D.hidden)return;App.set('talk.voiceNotice','1');toggleVoice()}],['Cancel',function(){}]]);return}
  toggleVoice()});
 on2('k-u',function(){mute(!muted)});on2('k-y',function(){var l=tongues();App.set('talk.tongue',l[(l.indexOf(tongue())+1)%l.length]);voice(true)});

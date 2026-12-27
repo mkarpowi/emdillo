@@ -15,9 +15,9 @@ These [interface previews](publication/art/README.md) use the offline editor in 
 | Edition | Features | Privacy |
 | --- | --- | --- |
 | Offline | Editor, search and document tools. No network or microphone permission. | [Offline policy](variants/offline/privacy.txt) |
-| Full | All offline features plus optional Talk with ChatGPT and voice input. | [Full policy](variants/full/privacy.txt) |
+| Full | All offline features plus optional Talk with ChatGPT or Claude, and voice input. | [Full policy](variants/full/privacy.txt) |
 
-Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account, sign out in the full edition before installing the offline edition.
+Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account or remove your Claude key, do so in the full edition before installing the offline edition.
 
 [Download Emdillo 0.4.5 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.4.5/emdillo-0.4.5.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.4.5) · [Security review](publication/android-security.md) · [Build and test](#build-and-test)
 
@@ -39,13 +39,18 @@ Both editions share the same Android package. Installing one replaces the other.
 
 Mark a passage and tap **Talk**, or tap the speech bubble for the whole file. Say what should change, or just ask. While you talk, highlight any words, also new ones, and what you say next is about those. The changes appear in their place, old words struck through and new ones marked; go on talking until it is right, then **Keep it** (one step to undo) or **Go back**. Nothing reaches the text before that.
 
-It uses your own ChatGPT plan, Plus or Pro, within its limits. The first time, tap **Continue with ChatGPT** and sign in on OpenAI's page in your browser: there is no key to enter and nothing else to install. If you do not want it, **Leave it out** takes it off the screen, and Settings can bring it back.
+You choose who answers, and can change it in Settings at any time:
 
-Each document has a conversation of its own, which goes on when you come back to it, also another day: "as I said about the introduction" works. **Settings** (the sliders at the top) has your account and **Sign out**, the model, from the list that ChatGPT gives for your account, quick or careful answers, the language you speak, the voice that reads to you, and **Start a new conversation**.
+- **ChatGPT**, on your own Plus or Pro plan, within its limits. Tap **Continue with ChatGPT** and sign in on OpenAI's page in your browser: there is no key to enter and nothing else to install.
+- **Claude**, with an API key of your own, billed by Anthropic to your account there. Tap **Use Claude**, then **Get a key**, and paste it once. Anthropic does not let other apps use a Claude plan directly; the Max, Ultra and Team plans include monthly API credits that you can claim on claude.ai.
 
-To speak, tap **Voice** and review the first-use notice. Each new conversation waits for a new tap. Spoken questions go to OpenAI automatically with the note. "Keep it", "go back", "read it", "mute" and "stop" are for Emdillo itself; the microphone button turns it off at once. The voices are those of your device, and each is heard when you choose it; **More voices** opens Android's own page, where others can be downloaded. One marked "uses the internet" sends the words it reads to its maker.
+If you do not want either, **Leave it out** takes it off the screen, and Settings can bring it back.
 
-What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI, under your own account and its settings; Emdillo asks OpenAI not to store the answers. Emdillo makes no other connection, and the page that shows your documents is kept off the network. Emdillo never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your words and ChatGPT's answers are kept there too, for each document, shortened and without the document, and are deleted when you sign out. Speech is turned into text by the device's own speech service, which may be an online one.
+Each document has a conversation of its own, which goes on when you come back to it, also another day: "as I said about the introduction" works. **Settings** (the sliders at the top) has who answers, your account and **Sign out** or **Remove the key**, the model, from the list that ChatGPT or Claude gives for your account, quick or careful answers, the language you speak, the voice that reads to you, and **Start a new conversation**.
+
+To speak, tap **Voice** and review the first-use notice. Each new conversation waits for a new tap. Spoken questions go to ChatGPT or Claude automatically with the note. "Keep it", "go back", "read it", "mute" and "stop" are for Emdillo itself; the microphone button turns it off at once. The voices are those of your device, and each is heard when you choose it; **More voices** opens Android's own page, where others can be downloaded. One marked "uses the internet" sends the words it reads to its maker.
+
+What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI or to Anthropic, whichever you chose, under your own account and its settings; Emdillo asks OpenAI not to store the answers. Emdillo makes no other connection, and the page that shows your documents is kept off the network. Emdillo never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your Claude key is encrypted with a key that Android guards, and neither the page nor the logs ever see it. Your words and the answers are kept there too, for each document, shortened and without the document, ChatGPT's apart from Claude's, and are deleted when you sign out or remove the key. Speech is turned into text by the device's own speech service, which may be an online one.
 
 ## Keyboard shortcuts
 

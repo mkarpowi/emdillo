@@ -37,9 +37,9 @@ public final class AccessTest {
                 "/doc/a.md", "/doc/../a.svg", "/doc/a\\b.png", "/doc//a.bmp", "/doc/a\nb.jpg", "/font/other.otf",
                 "/privacy.txt", "/notices.txt", "/katex/fonts/../katex.min.js"})
             check(Access.resourceType(path, false) == null, "invalid subresource");
-        for (String k : new String[]{"folder", "folder.name", "talk.models"})
+        for (String k : new String[]{"folder", "folder.name", "talk.models", "talk.mind"})
             check(Access.readable(k) && !Access.setting(k), "read-only preference");
-        for (String k : new String[]{"theme", "size.expanded", "talk.read.en", "talk.voiceNotice", "tree"})
+        for (String k : new String[]{"theme", "size.expanded", "talk.read.en", "talk.voiceNotice", "talk.claude", "tree"})
             check(Access.readable(k) && Access.setting(k), "user preference");
         for (String k : new String[]{null, "", "recent", "last", "at.test", "talk.private", "size.unknown"})
             check(!Access.readable(k) && !Access.setting(k), "private preference");

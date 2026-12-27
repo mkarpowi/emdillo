@@ -415,7 +415,7 @@ final class Account {
 
     private static String code(String s) throws IOException { return URLEncoder.encode(s, "UTF-8"); }
 
-    private static byte[] all(InputStream i) throws IOException {
+    static byte[] all(InputStream i) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         byte[] b = new byte[16384];
         for (int n; (n = i.read(b)) > 0; ) { o.write(b, 0, n); if (o.size() > 8000000) throw new IOException("Too long an answer"); }

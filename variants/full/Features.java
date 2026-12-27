@@ -1,7 +1,9 @@
 package io.github.mkarpowi.mdink;
 
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -10,12 +12,17 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.LocaleList;
+import android.text.InputType;
 import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
@@ -33,6 +40,8 @@ public class Features {
     private static Talk talk;
     private static Account account;
     private static Gpt gpt;
+    private static Claude claude;
+    private static Minds minds;
     private static Executor away, asks;  // for what goes over the network: signing in, and which models there are
 
     Features(Main app, boolean first) {
@@ -42,14 +51,16 @@ public class Features {
             File home = new File(app.getFilesDir(), "mdink");
             account = new Account(new File(home, "chatgpt"), "https://auth.openai.com", "https://api.openai.com/v1");
             gpt = new Gpt(account, new File(home, "talks"));
-            talk = new Talk(core, OUT, gpt);
+            claude = new Claude(new Vault(new File(home, "claude")), new File(home, "talks-claude"), "https://api.anthropic.com");
+            minds = new Minds(core, gpt, claude);
+            talk = new Talk(core, OUT, minds);
             if (core.get("talk.anew").matches("[0-9a-f]{32}")) gpt.fresh(core.get("talk.anew"));  // asked for in 0.2.2, and not done yet
             core.set("talk.anew", "");
             away = Executors.newSingleThreadExecutor(); asks = Executors.newSingleThreadExecutor();
             if (!core.get("talk.models").isEmpty()) { core.set("talk.models", ""); core.flush(); }
             if (!account.ready()) for (String k : new String[]{"code", "with", "agent"}) core.set("talk." + k, "");
         }
-        voice = new Voice(app, OUT, core, account);
+        voice = new Voice(app, OUT, core, minds);
     }
 
     WebView view() { return new Page(app); }
@@ -64,8 +75,8 @@ public class Features {
         return false;
     }
 
-    static void moved(String old, String now) { Gpt g = gpt; if (g != null) g.moved(Talk.key(old), Talk.key(now)); }
-    static void made(String id) { Gpt g = gpt; if (g != null) g.fresh(Talk.key(id)); }
+    static void moved(String old, String now) { Minds m = minds; if (m != null) m.moved(Talk.key(old), Talk.key(now)); }
+    static void made(String id) { Minds m = minds; if (m != null) m.fresh(Talk.key(id)); }
 
     // ---- the user's ChatGPT account
 
@@ -119,13 +130,57 @@ public class Features {
         } }.start();
     }
 
+    // ---- Claude, with the user's own API key
+
+    /** Android's own dialog: the page never sees the key, nor does a picture of the screen. */
+    private void askKey() {
+        if (app != now || app.isFinishing()) return;
+        final EditText e = new EditText(app);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        e.setSaveEnabled(false);
+        e.setHint("API key");
+        FrameLayout box = new FrameLayout(app);
+        int side = (int) (20 * app.getResources().getDisplayMetrics().density);
+        box.setPadding(side, side / 4, side, 0);
+        box.addView(e);
+        AlertDialog d = new AlertDialog.Builder(app).setTitle("Use Claude")
+                .setMessage("Paste an API key from the Claude Console. What you ask, and this note with it, then goes to Anthropic, and is billed to your account there.\n\nA Claude Max, Ultra or Team plan includes monthly API credits. The key stays on this device, encrypted.")
+                .setView(box).setNeutralButton("Get a key", null).setNegativeButton("Cancel", null)
+                .setPositiveButton("Use this key", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface x, int i) { enter(e.getText().toString()); } }).create();
+        if (d.getWindow() != null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        d.show();
+        d.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {  // the dialog waits
+            try { app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/keys/api-keys")).addCategory(Intent.CATEGORY_BROWSABLE)); }
+            catch (RuntimeException x) { app.tell("problem", Json.quote("This device has no browser to open platform.claude.com with.")); }
+        } });
+    }
+
+    private static void enter(final String key) {
+        OUT.event("account", Json.of("claude", true, "coming", true));
+        away.execute(new Runnable() { @Override public void run() {
+            try { if (claude.enter(key)) { OUT.event("account", Json.of("claude", true, "in", true)); names(); } }
+            catch (IOException | RuntimeException e) { OUT.event("account", Json.of("claude", true, "why", Core.why(e))); }
+        } });
+    }
+
+    private static void startLeave() {
+        new Thread("sign-out") { @Override public void run() {
+            claude.leave();
+            core.set("talk.claude", ""); core.flush();
+            OUT.event("models", "null");
+            OUT.event("account", Json.of("claude", true, "in", false));
+        } }.start();
+    }
+
     /** Which models there are for this account. */
-    String cachedModels() { return gpt.cachedModels(); }
+    String cachedModels() { return minds.now().cachedModels(); }
 
     private static void names() {
-        if (account.ready()) asks.execute(new Runnable() { @Override public void run() {
+        if (minds.ready()) asks.execute(new Runnable() { @Override public void run() {
             try {
-                gpt.models();
+                minds.now().models();
                 OUT.event("models", "null");
             } catch (IOException | RuntimeException e) { /* then those that are known */ }
         } });
@@ -140,13 +195,15 @@ public class Features {
     @JavascriptInterface public void models() { names(); }
     @JavascriptInterface public boolean fresh(int turn) { return talk.fresh(turn); }
     @JavascriptInterface public String now() { return talk.text(); }
-    @JavascriptInterface public boolean account() { return account.ready(); }
+    @JavascriptInterface public boolean account() { return minds.ready(); }
+    @JavascriptInterface public void mind(String who) { minds.choose(who); }
+    @JavascriptInterface public void key() { hand.post(new Runnable() { @Override public void run() { askKey(); } }); }
     @JavascriptInterface public String email() { return account.email(); }
     @JavascriptInterface public void signIn(boolean other) { startSignIn(other); }
-    @JavascriptInterface public void signOut() { startSignOut(); }
+    @JavascriptInterface public void signOut() { if (minds.claude()) startLeave(); else startSignOut(); }
     @JavascriptInterface public boolean ears() { return voice.can(); }
     @JavascriptInterface public void listen(final String lang, final int n) {
-        final String session = account.history();
+        final String session = minds.owner();
         hand.post(new Runnable() { @Override public void run() { if (app == now) voice.listen(lang, n, session); } });
     }
     @JavascriptInterface public void deaf() { hand.post(new Runnable() { @Override public void run() { voice.deaf(); } }); }

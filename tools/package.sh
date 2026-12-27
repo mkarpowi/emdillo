@@ -54,7 +54,7 @@ if [[ $PLAY == 1 ]]; then
     sources=("$src"/{Main,Access,Core,Doc,Json,Markdown}.java variants/offline/Features.java)
     python3 tools/offline.py "$O"
 else
-    sources=("$src"/*.java variants/full/Features.java)
+    sources=("$src"/*.java variants/full/*.java)
     cp -R assets "$O/"
     cp variants/full/privacy.txt "$O/assets/"
     cp AndroidManifest.xml "$O/"

@@ -9,7 +9,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Talking a passage, or the whole file, through with ChatGPT: what it is told, what comes back, and which places change. Nothing reaches the document before keep().
+ * Talking a passage, or the whole file, through with ChatGPT or Claude: what it is told, what comes back, and which places change. Nothing reaches the document before keep().
  */
 final class Talk {
     /** Whoever answers. */
@@ -104,7 +104,7 @@ final class Talk {
         return Json.of("a", p.a, "z", p.z, "linked", mind.ready());
     }
 
-    /** who: the model and how it answers, as "gpt-9|careful". focus: the words that they have highlighted just now, if any, and the part of the text
+    /** who: the model, how it answers, and whose it is, as "gpt-9|careful|". focus: the words that they have highlighted just now, if any, and the part of the text
      *  where these stand. The answer is the number that the reply will carry. */
     String ask(String text, String who, String focus, String part) { return ask(core.turn(), text, who, focus, part); }
 

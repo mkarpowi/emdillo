@@ -38,7 +38,7 @@ html = omit((assets / "page.html").read_text(), r"<!-- Talk -->.*?<!-- /Talk -->
 html = omit(html, r'<symbol id="i-(?:talk|gpt|wave)"[^>]*>.*?</symbol>', 3)
 html = omit(html, r'<button (?:id="b-talk"|data-k="a")[^>]*>.*?</button>', 2)
 js = omit((assets / "page.js").read_text(), r"// <Talk>.*?// </Talk>", 3)
-if re.search(r"ChatGPT|OpenAI|App\.(?:listen|speak|signIn|account|ask|talk)\(", html + js, re.I):
+if re.search(r"ChatGPT|OpenAI|Claude|Anthropic|App\.(?:listen|speak|signIn|account|ask|talk|mind|key)\(", html + js, re.I):
     raise SystemExit("Unexpected integration in offline assets")
 (assets / "page.html").write_text(html)
 (assets / "page.js").write_text(js)
