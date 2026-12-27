@@ -1,0 +1,17 @@
+Open a Markdown file and start reading. Tap the pencil, then a paragraph, to edit its Markdown while the rest of the page stays formatted. When you need the whole source, open Markdown code in Settings.
+
+Keep your notes in their folders
+Choose a file or folder with Android’s file picker. Browse subfolders, search by title or text, and jump straight to a heading. On a wide screen, pin the file list beside your note.
+
+Write more than plain paragraphs
+Check off tasks, follow links and work with tables, footnotes, formulas and highlighted code. Draw flowcharts and other supported diagrams with Mermaid syntax. See the diagram update as you type.
+
+Read at your own pace
+Choose paper, white or night mode. Switch between serif and sans serif, adjust the size and line width, or print a note and save it as a PDF through Android.
+
+Stay in control of your files
+Emdillo keeps drafts in the app until you save. If the file has changed elsewhere, you can review your options before writing. Save your drafts before clearing app data or uninstalling.
+
+The offline edition needs no account and contains no ads. It works with local files without an internet connection. If you choose a cloud folder, your file provider may need a connection.
+
+For Android 13 and later. Edit UTF-8 files up to 16 MB. Files in other encodings may open read-only.

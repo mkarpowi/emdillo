@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The user's ChatGPT account, as OpenAI lets open-source apps use it (developers.openai.com/siwc/token-sharing-open-source): the user signs in on OpenAI's own page in the
- * browser and allows Inkwell to use their plan; the browser comes back to this device alone, at 127.0.0.1. Inkwell sees no password, only keys that OpenAI can take back.
+ * browser and allows Emdillo to use their plan; the browser comes back to this device alone, at 127.0.0.1. Emdillo sees no password, only keys that OpenAI can take back.
  */
 final class Account {
     /** Nobody is signed in, or not any more. */
@@ -48,7 +48,7 @@ final class Account {
     private static final SecureRandom CHANCE = new SecureRandom();
 
     final String auth, api;
-    long patience = 60000;  // while Inkwell is behind the browser, Android may keep it off the network
+    long patience = 60000;  // while Emdillo is behind the browser, Android may keep it off the network
     private final File file;
     private final Map<String, String> kept = new HashMap<>();  // host, client, sub, email, id, access, until, refresh
     private boolean renewalPending; // a rotated key has replaced the one on disk
@@ -112,7 +112,7 @@ final class Account {
                 Map<String, Object> m = patient(false, "grant_type", "authorization_code", "client_id", c, "code", q.get("code"), "code_verifier", proof, "redirect_uri", back, "resource", api);
                 Map<String, Object> who = check(String.valueOf(m.get("id_token")), c, nonce);
                 if (!client.isEmpty() && !who.get("sub").equals(get("sub"))) throw new IOException("That is another account than the last time. Choose \u201cAnother account\u201d");
-                if (!(" " + m.get("scope") + " ").contains(" " + PLAN + " ")) throw new IOException("You did not allow Inkwell to use your ChatGPT plan, so nothing has changed");
+                if (!(" " + m.get("scope") + " ").contains(" " + PLAN + " ")) throw new IOException("You did not allow Emdillo to use your ChatGPT plan, so nothing has changed");
                 boolean late;
                 synchronized (Account.this) {
                     late = mine != tries;
@@ -132,7 +132,7 @@ final class Account {
         t.setDaemon(true);
         t.start();
         StringBuilder b = new StringBuilder(auth).append("/api/accounts/authorize?client_id=").append(code(client.isEmpty() ? NEW : client));
-        if (client.isEmpty()) b.append("&agent_name_hint=Inkwell");
+        if (client.isEmpty()) b.append("&agent_name_hint=Emdillo");
         else { if (!get("id").isEmpty()) b.append("&id_token_hint=").append(code(get("id"))); if (!email().isEmpty()) b.append("&login_hint=").append(code(email())); }
         return b.append("&ext_agent_host_id=").append(code(get("host"))).append("&response_type=code&redirect_uri=").append(code(back)).append("&scope=").append(code(SCOPE)).append("&resource=").append(code(api))
                 .append("&state=").append(state).append("&nonce=").append(nonce).append("&code_challenge_method=S256&code_challenge=").append(hash).toString();
@@ -150,8 +150,8 @@ final class Account {
         if (s != null) try { s.close(); } catch (IOException e) { /* it is closed */ }
     }
 
-    private static final String PAGE = "<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Inkwell</title><style>body{font:18px/1.5 sans-serif;text-align:center;padding:20vh 24px;background:#fbf6ea;color:#2b2722}"
-            + "a{display:inline-block;margin-top:1em;padding:14px 30px;border-radius:99px;background:#b93d16;color:#fff;text-decoration:none}</style><p>%s</p><a href='mdink://back'>Back to Inkwell</a><script>history.replaceState(null,'','/');location='mdink://back'</script>";
+    private static final String PAGE = "<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Emdillo</title><style>body{font:18px/1.5 sans-serif;text-align:center;padding:20vh 24px;background:#fbf6ea;color:#2b2722}"
+            + "a{display:inline-block;margin-top:1em;padding:14px 30px;border-radius:99px;background:#b93d16;color:#fff;text-decoration:none}</style><p>%s</p><a href='mdink://back'>Back to Emdillo</a><script>history.replaceState(null,'','/');location='mdink://back'</script>";
 
     /** What the browser brings. It may open spare connections and say nothing on them, so each is heard for itself. */
     private static Map<String, String> visit(final ServerSocket s, final String state) throws IOException {
@@ -206,7 +206,7 @@ final class Account {
         return m;
     }
 
-    /** Is this really from OpenAI, for Inkwell, and the answer to this very question? */
+    /** Is this really from OpenAI, for Emdillo, and the answer to this very question? */
     private Map<String, Object> check(String token, String client, String nonce) throws IOException {
         IOException no = new IOException("The answer from ChatGPT could not be trusted, so nothing has changed. Try again");
         String[] p = token.split("\\.");
@@ -324,7 +324,7 @@ final class Account {
     private static HttpURLConnection open(String url, String key, int wait) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(wait); c.setReadTimeout(180000); c.setInstanceFollowRedirects(false); c.setUseCaches(false);
-        c.setRequestProperty("User-Agent", "Inkwell");
+        c.setRequestProperty("User-Agent", "Emdillo");
         if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
         return c;
     }

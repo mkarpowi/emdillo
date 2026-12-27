@@ -1,0 +1,1 @@
+Meet Emdillo, an offline Markdown reader and editor for Android. Edit a paragraph in place, search a folder of notes and preview formulas and diagrams as you write. This release adds an in-app privacy policy and improves draft recovery, file copying and folder handling.

@@ -45,6 +45,18 @@ public class ReviewTest {
     static String html(String md) { StringBuilder b = new StringBuilder(); try { for (Markdown.Block k : Markdown.page(md, Markdown.Links.NONE).blocks) b.append(k.html); } catch (RuntimeException e) { b.append(e); } return b.toString(); }
 
     public static void main(String[] a) throws Exception {
+        // The picker's provider can block and the user may select a different tree before it replies.
+        fresh();
+        List<String> queried = new ArrayList<>();
+        disk = new Mem() {
+            @Override public String folderName(String id) { queried.add(id); return "Label " + id; }
+        };
+        Core picker = again(); slow.hold = true;
+        picker.folder("one", null); picker.folder("two", null);
+        ok("provider labels stay off the picker callback", queried.isEmpty(), queried);
+        slow.run();
+        ok("only the latest tree supplies a label", queried.equals(Collections.singletonList("two")) && picker.get("folder.name").equals("Label two"), queried);
+
         // 2: odd words after the fence
         for (String s : new String[]{"{", "{}", " { ", "{.python}", "{r, echo=FALSE}", ".", "c++", "Python title=\"x\""}) ok("a fence with " + s, html("```" + s + "\nx\n```\n").contains("<pre") && html("```" + s + "\nx\n```\n").contains("x"), html("```" + s + "\nx\n```\n"));
         ok("its language", html("```{.python}\nx\n```\n").contains("data-lang=\"python\"") && html("```{r, echo=F}\nx\n```\n").contains("data-lang=\"r\""), html("```{.python}\nx\n```\n"));
@@ -91,6 +103,10 @@ public class ReviewTest {
         final Core c2 = c; final boolean[] got = {false}; Thread w = new Thread(() -> { c2.get("theme"); got[0] = true; }); synchronized (c2) { w.start(); w.join(1500); } ok("a setting is there at once", got[0], "it waited");
         queuedChanges();
         slowStorage();
+        failedDraft();
+        copyAndRestore();
+        reusedAddress();
+        longTitle();
         deletedDrafts();
         refreshPage();
         searchAndRendering();
@@ -189,6 +205,93 @@ public class ReviewTest {
         ok("a late edit survives reopening a missing file", text(c).equals("recovered") && c.id().startsWith("unsaved:"), c.id());
         c = again(); c.open(a);
         ok("the missing file's late edit also survives restart", text(c).equals("recovered"), text(c));
+    }
+
+    static void failedDraft() throws Exception {
+        String a = "/n/a.md", b = "/n/b.md";
+        for (boolean late : new boolean[]{false, true}) {
+            Core c = fresh(); disk.put(a, "old"); disk.put(b, "other"); c.open(a);
+            c.edit(0, 0, "old", "first");
+            File block = new File(dir, "unsaved/" + Core.hash(a.getBytes(StandardCharsets.UTF_8)) + ".new");
+            Files.createDirectory(block.toPath());  // prevent an atomic draft write
+            if (late) { io.hold = true; c.open(b); }
+            c.edit(0, 0, "first", "latest");
+            if (late) io.run(); else c.open(b);
+            ok("failed safety copy keeps the only current text open, late=" + late,
+                    c.id().equals(a) && text(c).equals("latest") && ev.toString().contains("problem"), ev + text(c));
+            ev.clear(); disk.failReads = 1; c.save(false);
+            ok("a failed save warns when there is no current safety copy", ev.toString().contains("in memory"), ev);
+            Files.delete(block.toPath());
+            if (late) c.edit(0, 0, "latest", "retried"); else c.save(false);
+            c.open(b);
+            ok("a successful write allows switching again", c.id().equals(b), c.id());
+            c = again(); c.open(a);
+            ok("the latest text survives restart after retry", text(c).equals(late ? "retried" : "latest"), text(c));
+        }
+    }
+
+    static void copyAndRestore() throws Exception {
+        String a = "content://p/document/n%2Fa.md", alias = "content://p/tree/n/document/n%2Fa.md";
+        Core c = fresh(); disk.put(a, "old"); c.open(a); c.edit(0, 0, "old", "mine");
+        disk.put(alias, "theirs"); c.saveAs(alias, a);
+        ok("a copy to an alias cannot bypass conflict detection", disk.f.get(alias).equals("theirs")
+                && c.id().equals(a) && ev.toString().contains("problem"), disk.f);
+
+        for (boolean overwritten : new boolean[]{false, true}) {
+            fresh();
+            disk = new Mem() {
+                @Override public Core.Info make(String folder, String in, String name, boolean dir) throws IOException {
+                    put(name, ""); return info(name);
+                }
+                @Override public void delete(String id) { f.remove(id); }
+                @Override public boolean lasting(String id) { throw new SecurityException("permission expired"); }
+            };
+            c = again();
+            File backup = new File(dir, "deleted/77");
+            Files.write(backup.toPath(), "restored".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(backup + ".name").toPath(), "recover.md".getBytes(StandardCharsets.UTF_8));
+            if (overwritten) disk.during = () -> disk.put("recover.md", "someone else");
+            c.restore("77");
+            if (overwritten) ok("a competing write during restore keeps both versions",
+                    "someone else".equals(disk.f.get("recover.md")) && backup.exists(), disk.f);
+            else ok("a failure remembering the restored file cannot delete its contents",
+                    "restored".equals(disk.f.get("recover.md")), disk.f);
+        }
+    }
+
+    static void reusedAddress() throws Exception {
+        String a = "/n/a.md", b = "/n/b.md";
+        for (String action : new String[]{"create", "copy", "rename"}) {
+            fresh();
+            disk = new Mem() {
+                @Override public Core.Info rename(String id, String name) throws IOException {
+                    put(a, f.remove(id)); return info(a);
+                }
+            };
+            Core c = again(); disk.put(a, "old"); disk.put(b, "other");
+            c.open(a); c.edit(0, 0, "old", "private draft"); c.open(b); disk.f.remove(a);
+            if (action.equals("create")) { disk.put(a, ""); c.fresh(a); }
+            if (action.equals("copy")) { disk.put(a, ""); c.saveAs(a, b); }
+            if (action.equals("rename")) { c.folder("/n", "n"); c.edit(0, 0, "other", "renamed"); c.rename(b, "a"); }
+            String expected = action.equals("create") ? "" : action.equals("copy") ? "other" : "renamed";
+            c = again(); c.open(a);
+            ok(action + " at a reused address never inherits another note's draft", text(c).equals(expected), text(c));
+            String first = c.recent().split("\"")[1];
+            c.open(first);
+            ok(action + " keeps the previous draft recoverable separately",
+                    first.startsWith("unsaved:") && text(c).equals("private draft"), c.recent());
+        }
+    }
+
+    static void longTitle() throws Exception {
+        Core c = fresh();
+        String a = "/n/a.md", title = "# " + "x".repeat(255) + "😀" + "y".repeat(20000);
+        disk.put(a, title); c.open(a); c.folder("/n", "n");
+        ok("a long heading stays intact in the note", text(c).equals(title), text(c).length());
+        ok("a long heading cannot inflate recent files or the title cache",
+                c.recent().length() < 512 && c.files().length() < 512 && new File(dir, "titles").length() < 512,
+                c.recent().length() + " " + c.files().length());
+        ok("shortened labels end on a character boundary", c.recent().contains("x…") && c.files().contains("x…"), c.recent().length());
     }
 
     static void deletedDrafts() throws Exception {

@@ -156,9 +156,10 @@ function flow(N,E,X,lr,room,up,rough){ // rough: only to see how large it would 
  each(X,function(b,i){S.push([n0+2*i,n0+2*i+1,.06]);if(b.t&&!lr)C.push([n0+2*i,n0+2*i+1,b.t.w+28])});
  (function(){var n=n0+2*X.length,D=[],W2=[],lam=C.map(function(){return 0}),old,z,i,t,go;for(i=0;i<n;i++){x[i]=0;D[i]=.02}
   each(L,function(l){var w=sum(l,function(v){return V[v].c+20}),p=-w/2;each(l,function(v){x[v]=p+V[v].c/2+10;p+=V[v].c+20})});each(X,function(b,i){var a=1e9,q=-1e9;each(V,function(v,j){if(chain(v.box).indexOf(i)>=0){a=Math.min(a,x[j]);q=Math.max(q,x[j])}});x[n0+2*i]=a-20;x[n0+2*i+1]=q+20});
-  // three rounds: the first finds the places, the others prefer one bend to many small ones
+  // three rounds: the first finds the places, the others prefer one bend to many small ones; shorter where there is much to weigh
+  var calm=rough?1:Math.max(.3,Math.min(1,500/C.length));
   for(var round=0;round<(rough?1:3);round++){D=x.map(function(){return .02});each(S,function(s){s[3]=s[2]*(round&&s[0]<n0?14/(Math.abs(x[s[0]]-x[s[1]])+14)*1.6:1);D[s[0]]+=s[3];D[s[1]]+=s[3]});old=x.slice();
-  for(t=0;t<(rough?35:round?70:130);t++){z=x.map(function(v,i){return v+(v-old[i])*t/(t+4)});W2=z.map(function(){return 0});each(S,function(s){W2[s[0]]+=s[3]*z[s[1]];W2[s[1]]+=s[3]*z[s[0]]});old=x;x=z.map(function(v,i){return(v+(W2[i])/D[i])/2});
+  for(t=0;t<(rough?35:(round?70:130)*calm);t++){z=x.map(function(v,i){return v+(v-old[i])*t/(t+4)});W2=z.map(function(){return 0});each(S,function(s){W2[s[0]]+=s[3]*z[s[1]];W2[s[1]]+=s[3]*z[s[0]]});old=x;x=z.map(function(v,i){return(v+(W2[i])/D[i])/2});
    each(C,function(c,i){x[c[0]]-=lam[i]/D[c[0]];x[c[1]]+=lam[i]/D[c[1]]});
    for(var q=0;q<7;q++)each(C,function(c,i){var g=(c[2]-x[c[1]]+x[c[0]])/(1/D[c[0]]+1/D[c[1]]),m=Math.max(0,lam[i]+g);g=m-lam[i];if(g){lam[i]=m;x[c[0]]-=g/D[c[0]];x[c[1]]+=g/D[c[1]]}});
    go=0;each(x,function(v,i){go=Math.max(go,Math.abs(v-old[i]))});if(t>20&&go<.12)break}}

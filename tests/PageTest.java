@@ -23,7 +23,7 @@ class FakeMind implements Talk.Mind {
         if (q.startsWith("louder")) passage = passage.toUpperCase(); if (q.startsWith("places")) passage = passage.replace("first", "1st").replace("Last one.", "Last one.\n\nAdded.");
         if (q.endsWith("slowly")) { ear.hear(id, all.substring(0, all.length() / 2)); rest = all.substring(all.length() / 2); return; }
         for (int i = 0; i < all.length(); i += 9) ear.hear(id, all.substring(i, Math.min(all.length(), i + 9)));
-        if (q.equals("limit")) ear.done(id, "You have reached a limit of your ChatGPT plan, or the one set for Inkwell", "limit"); else ear.done(id, q.equals("fail") ? "no credit" : "", "");
+        if (q.equals("limit")) ear.done(id, "You have reached a limit of your ChatGPT plan, or the one set for Emdillo", "limit"); else ear.done(id, q.equals("fail") ? "no credit" : "", "");
     }
 }
 
@@ -35,7 +35,7 @@ public class PageTest {
         final List<String> ev = new ArrayList<>(), asked = new ArrayList<>(); final CoreTest.Files2 disk = new CoreTest.Files2(notes);
         Core core = new Core(w.resolve("app").toFile(), disk, (n, j) -> ev.add(n + "\t" + j), Runnable::run, Runnable::run);
         final FakeMind mind = new FakeMind(); final Talk talk = new Talk(core, (n, j) -> ev.add(n + "\t" + j), mind);
-        String own = " ready pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut ", all = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account email models fresh make rename remove restore search" + own;
+        String own = " ready privacy pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut ", all = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account email models fresh make rename remove restore search" + own;
         ProcessBuilder b = new ProcessBuilder("sh", "-c", "ulimit -v 1500000; exec stdbuf -oL mutool run \"$@\"", "sh", here.resolve("tests/run1.js").toString(), fifo.getPath(), a.length > 2 ? a[2] : "1200", a.length > 3 ? a[3] : "800", here.toString(), a[0], a.length > 4 ? a[4] : "0"); b.redirectErrorStream(true); Process p = b.start(); int bad = 0, good = 0; boolean ended = false, night = false;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
             for (String l; (l = r.readLine()) != null; ) {

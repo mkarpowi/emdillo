@@ -9,7 +9,7 @@ function each(l,f){for(var i=0;i<l.length;i++)f(l[i],i)}
 function on2(i,f){$(i).addEventListener('click',f)}
 function has(c){return B.classList.contains(c)}
 function flag(c,on){B.classList[on?'add':'remove'](c)}
-W.onerror=function(m,u,l,c){m=m+' at '+String(u||'').replace(/.*\//,'')+':'+l+':'+c;App.oops(m);say('Something went wrong in Inkwell: '+m,null,true)}; // never in silence
+W.onerror=function(m,u,l,c){m=m+' at '+String(u||'').replace(/.*\//,'')+':'+l+':'+c;App.oops(m);say('Something went wrong in Emdillo: '+m,null,true)}; // never in silence
 
 // ---- a line at the bottom, now and then with something to choose
 var sayT=0;
@@ -66,10 +66,12 @@ function hang(e,r){e.className='dg';e.innerHTML=r.svg;e.style.setProperty('--nw'
 function figure(e){ // the text of it stays in the page, out of sight
  var r=picture(e.textContent),n=e.nextSibling;if(!n||n.className!=='dg'&&n.className!=='why')n=e.parentNode.insertBefore(make('div'),n);
  if(r.no){n.className='why';n.textContent=r.no;e.classList.remove('drawn')}else{hang(n,r);e.classList.add('drawn')}}
+// <Talk>
 function offered(e){ // a diagram that ChatGPT proposes is seen before it is kept
  var s=fresh1(e),re=/(?:^|\n)[ \t]*(?:```+|~~~+)[ \t]*mermaid[^\n]*\n([\s\S]*?)\n[ \t]*(?:```+|~~~+)/g,m,r;if(!/mermaid/.test(s))return;
  if(!need('dia')){if(need.dia!==3)W.setTimeout(function(){if(talk&&e.parentNode&&!e.querySelectorAll('.dg').length)offered(e)},150);return}
  while(m=re.exec(s)){r=picture(m[1]);if(!r.no)hang(e.appendChild(make('div')),r)}}
+// </Talk>
 function redraw(){drawings={};each(P.querySelectorAll('pre[data-lang]'),function(e){if(e.getAttribute('data-lang')==='mermaid'&&e.classList.contains('k')){e.classList.remove('k');near(e)}})}
 var FENCE=/^\s*(?:```+|~~~+)[ \t]*\{?\.?mermaid\b[^\n]*(?:\n|$)([\s\S]*?)(?:\n[ \t]*(?:```+|~~~+)\s*)?$/;
 function sketch(e,s){ // while it is written: the last good picture stays until the next one
@@ -115,8 +117,8 @@ function draw(r){
  if(talk||barred){barred=!!talk&&!talk.whole;each(P.children,function(e){e.classList[barred&&e.b&&e.b[1]>=talk.a&&e.b[2]<=talk.z?'add':'remove']('in')})}
  bar();if(tab==='heads')side()}
 function bar(){
- var d=doc;$('t').textContent=d?(d.dirty?'• ':'')+(d.name||''):'';$('sv').hidden=!(d&&d.dirty);$('pen').disabled=$('b-talk').disabled=!d||d.foreign;if(talk)$('pen').disabled=true;
- each(['b-find','pen','b-talk'],function(i){$(i).hidden=!d});each($('kit').children,function(b){var k=b.getAttribute('data-k');if(k==='u')b.disabled=!d||!d.undo&&!(ed&&ed.t.value!==ed.old);if(k==='r')b.disabled=!d||!d.redo})}
+ var d=doc;$('t').textContent=d?(d.dirty?'• ':'')+(d.name||''):'';$('sv').hidden=!(d&&d.dirty);$('pen').disabled=!d||d.foreign;if($('b-talk'))$('b-talk').disabled=$('pen').disabled;if(talk)$('pen').disabled=true;
+ each(['b-find','pen','b-talk'],function(i){if($(i))$(i).hidden=!d});each($('kit').children,function(b){var k=b.getAttribute('data-k');if(k==='u')b.disabled=!d||!d.undo&&!(ed&&ed.t.value!==ed.old);if(k==='r')b.disabled=!d||!d.redo})}
 function show(first){ // another document, or the same one read again
  var r,i,b,n,t='';if(first&&ed){r=call('around');if(r&&doc&&r.turn===doc.turn)sync();if(ed.t.value!==ed.old)t=ed.t.value} // typed while it was being opened: for the one before
  r=call('page',!!first);if(!r){home();return}if(!first&&doc&&r.id!==doc.id){show(true);return}
@@ -243,7 +245,7 @@ function link(h){
  if(/^(https?:|mailto:|tel:)/i.test(h)){App.go(h);return}
  if(leave()&&!App.follow(h))say(doc.path?'That file is not in this folder':'To follow links to other files, open their folder first',doc.path?null:[['Open folder',function(){App.pickFolder()}]])}
 each($('kit').children,function(b){b.addEventListener('mousedown',function(ev){ev.preventDefault()});b.addEventListener('click',function(){
- var k=b.getAttribute('data-k');if(k==='u'||k==='r'){back(k==='u');return}if(!ed)return;if(k==='a'){begin(chosen());return}
+ var k=b.getAttribute('data-k');if(k==='u'||k==='r'){back(k==='u');return}if(!ed)return;if(k==='a'&&!has('alone')){begin(chosen());return}
  if(k==='b')wrap('**','**');else if(k==='i')wrap('*','*');else if(k==='c')wrap('`','`');else if(k==='m')wrap('$','$');else if(k==='d')charts();else if(k==='x')leave();
  else if(k==='h'){var m=/^#* /.exec(ed.t.value.slice(ed.t.value.lastIndexOf('\n',ed.t.selectionStart-1)+1)),n=m?m[0].length-1:0;lead(n>2?m[0]:'#######'.slice(0,n+1)+' ',/^#+ /)}
  else if(k==='l')lead('- ',/^\s*[-*+] (\[[ xX]\] )?/);else if(k==='t')lead('- [ ] ',/^\s*[-*+] (\[[ xX]\] )?/)})});
@@ -346,7 +348,7 @@ function sought(q){ // names and titles at once, words in the notes as they are 
 function more1(n){var l=$('list'),r;while(n-->0&&drawn<rows.length){r=rows[drawn++];l.appendChild(r.call?r():r[1]())}} // long lists are drawn as they are scrolled
 function side(){
  var l=$('list'),q=$('q').value.trim(),any=!!list&&!!list.files.length,at=l.scrollTop||0,i,k=-1,seen1=drawn;kept1();rows=[];drawn=0;
- $('t-files').className=tab==='files'?'on':'';$('t-heads').className=tab==='heads'?'on':'';$('t-old').className=tab==='old'?'on':'';$('s-f').hidden=tab!=='files'||!any;$('w-m').hidden=!list||!list.name;$('w-n').textContent=list&&list.name||'Inkwell';$('w-c').textContent=any?list.files.length+(list.files.length===1?' note':' notes'):'';l.innerHTML='';
+ $('t-files').className=tab==='files'?'on':'';$('t-heads').className=tab==='heads'?'on':'';$('t-old').className=tab==='old'?'on':'';$('s-f').hidden=tab!=='files'||!any;$('w-m').hidden=!list||!list.name;$('w-n').textContent=list&&list.name||'Emdillo';$('w-c').textContent=any?list.files.length+(list.files.length===1?' note':' notes'):'';l.innerHTML='';
  if(tab==='heads'){var min=9;each(heads,function(h){min=Math.min(min,h[0])});if(!heads.length)l.appendChild(make('p','',doc?'No headings here.':'Nothing is open.'));
   each(heads,function(h){var b=rich('button',h[3]);b.style.paddingLeft=10+(h[0]-min)*16+'px';if(h[0]>min)b.style.fontSize='14px';b.addEventListener('click',function(){if(!has('dock'))panel(false);link('#'+h[2])});l.appendChild(b)});return}
  if(tab==='old'){if(!old(l))l.appendChild(make('p','','What you open will be listed here.'));return}
@@ -382,8 +384,10 @@ function busy(f){if(!doc||doc.id!==f[0]&&doc.path!==f[1])return false;if(talk){s
 function rename1(f,name){if(busy(f))return;var e=/\.\w+$/.exec(name)[0];name1('Another name for '+name,name.slice(0,-e.length),'Its name','Rename',function(v){if(v)App.rename(f[0],/\.(md|markdown|mdown|mkd)$/i.test(v)?v:v+e)})}
 function remove1(f){if(!busy(f))App.remove(f[0])}
 
+var talk=null,barred=false,picked=null;
+// <Talk>
 // ---- talking it through with ChatGPT: mark a passage, or nothing for the whole file; say what should change, watch it change, and keep it or not
-var talk=null,barred=false,picked=null,fading=0,mouths={},
+var fading=0,mouths={},
  chat=false,muted=App.get('talk.mute')==='1',left=null,said='',typed='',silent=0,hear=0,speaking=0,turns=0;
 function child(n){while(n&&n.parentNode!==P)n=n.parentNode;return n}
 function top2(n){n=child(n);return n&&n.b?n:null}
@@ -431,7 +435,7 @@ function mouth(){ // who reads aloud: the device's own voices, for the language 
 function sample(){hush1();deaf();speaking=++turns;App.speak(({en:'This is how I will read to you.',pl:'Tak będę ci czytać.',de:'So werde ich dir vorlesen.',fr:'Voici comment je te ferai la lecture.',es:'Así te voy a leer.',it:'Ecco come leggerò per te.'})[tongue().split('-')[0]]||'1, 2, 3.',tongue(),speaking);signs()}
 function choice(v,t){var o=make('option','',t);o.setAttribute('value',v);return o}
 function locks(){var no=!!(talk&&talk.open);$('m-a').disabled=$('k-a').disabled=$('m-q').disabled=no;$('m-n').disabled=no||!doc||doc.foreign}
-function alone(){flag('alone',App.get('talk.off')==='1');$('m-o').value=App.get('talk.off')} // Inkwell is whole without Talk
+function alone(){flag('alone',App.get('talk.off')==='1');$('m-o').value=App.get('talk.off')} // Emdillo is whole without Talk
 function begin(c){ // without a passage: the whole file
  var r;if(!doc||doc.foreign||talk||has('alone'))return;if(ed){leave();if(ed)return}
  r=call('talk',doc.turn,c?c.a:-1,c?c.z:-1);if(r.no){say(r.no);return}
@@ -439,7 +443,7 @@ function begin(c){ // without a passage: the whole file
  talk={a:r.a,z:r.z,whole:!c,parts:[],open:false,changed:false,id:0,v:0,next:'',seen:true,at:-1};
  if(W.getSelection&&W.getSelection().removeAllRanges)W.getSelection().removeAllRanges();picked=null;flag('marked',false);
  lists();App.models();flag('talking',true);flag('away',false);$('talk').hidden=false;$('k-q').value='';if(c){c.a=r.a;c.z=r.z}words(c);hint();draw(doc);join(!r.linked);
- if(c)see(P.querySelectorAll('.in')[0]);if(r.linked&&App.get('talk.voice')==='1')voice(true);else if(r.linked)$('k-q').focus()}
+ if(c)see(P.querySelectorAll('.in')[0]);if(r.linked)$('k-q').focus()}
 function join(yes){$('k-other').hidden=!App.email();$('k-use').hidden=yes;$('k-join').hidden=!yes;if(yes){if(talk.hint)tell('')}else if(!talk.id)hint();$('k-m').hidden=yes||!talk.mark;$('k-in').hidden=$('k-do').hidden=yes;signs()}
 function tell(s,bad){var e=$('k-r');if(talk)talk.hint=false;e.textContent=s;e.className=bad?'bad':''}
 function see(e){ // brings a place between the bar and the sheet
@@ -484,7 +488,7 @@ function signs(){
 function account(x){ // what became of signing in or out
  var g=talk;if(x.coming||x.yet){if(g&&!App.account())tell(x.coming?'Signing you in…':'You are not signed in yet.');return}lists();
  if(x.why){if(g){join(!App.account());tell(x.why+'.',true)}else say(x.why+'.',null,true);return}
- if(!x['in']){if(g)join(true);say(x.told?'Signed out. What you talked about is forgotten here.':'Signed out here, but ChatGPT could not be told. You can disconnect Inkwell in its settings.',x.told?null:[['Open them',usage]],true);return}
+ if(!x['in']){if(g)join(true);say(x.told?'Signed out. What you talked about is forgotten here.':'Signed out here, but ChatGPT could not be told. You can disconnect Emdillo in its settings.',x.told?null:[['Open them',usage]],true);return}
  if(g){tell('');join(false);listen();if(!chat)$('k-q').focus()}
  if(App.get('talk.hello')!=='1'){App.set('talk.hello','1');say('You’re using your ChatGPT plan. What you ask here counts toward it; you can manage that in ChatGPT’s settings.',[['Got it',function(){}],['Manage usage',usage]],true)}
  else say('Signed in'+(x.email?' as '+x.email:'')+'.')}
@@ -521,7 +525,7 @@ function heard(d){
  if(s){silent=0;obey(s,typed)}else if(!talk.open&&++silent>2)chat=false; // nobody there; while an answer is on its way, being quiet is only waiting
  listen();signs()}
 function speak(s){hush1();if(!chat)return;if(!s){listen();signs();return}deaf();speaking=++turns;App.speak(s,tongue(),speaking);signs()}
-function obey(s,was){ // a few words are for Inkwell itself, when they are all that was said
+function obey(s,was){ // a few words are for Emdillo itself, when they are all that was said
  var w=s.toLowerCase().replace(/[.,!?]/g,'').trim();$('k-q').value=was;
  if(/^(ok |okay |yes |tak )?(keep( it| this| that)?|zachowaj( to)?|zostaw( to)?)$/.test(w)){if(talk.open||!talk.changed)speak(talk.open?'Not finished yet.':'Nothing has changed yet.');else end(true)}
  else if(/^((go )?back( to mine)?|discard( it)?|cofnij( to)?|wróć)$/.test(w))end(false);
@@ -531,9 +535,18 @@ function obey(s,was){ // a few words are for Inkwell itself, when they are all t
  else{$('k-q').value=plus(was,s);send()}}
 function plain(s){ // Markdown as one would read it out
  return s.replace(/^---\n[\s\S]*?\n---\n/,'').replace(/```[\s\S]*?(```|$)/g,' ').replace(/\$\$[\s\S]*?\$\$/g,' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/^[ \t]*(#+|>|[-*+]|\d+[.)])[ \t]+(\[[ xX]\] )?/gm,'').replace(/<[^>\n]*>/g,'').replace(/[*`~|$\\]|\b_|_\b/g,'').replace(/\s+/g,' ').trim()}
-on2('k-v',function(){if(speaking){hush1();listen();signs();return}if(!chat&&muted)mute(false);voice(!chat);App.set('talk.voice',chat?'1':'')}); // a tap while it speaks: your turn
+on2('k-v',function(){
+ var current=talk;if(!current)return;if(speaking){hush1();listen();signs();return}
+ function toggleVoice(){if(current!==talk||D.hidden||!$('k-join').hidden)return;if(!chat&&muted)mute(false);voice(!chat);App.set('talk.voice',chat?'1':'')}
+ if(!chat&&App.get('talk.voiceNotice')!=='1'){
+  ask('Voice sends your spoken questions and this note to OpenAI automatically. Android speech services may process audio and text online. Listening resumes after each reply.',
+    [['Use voice',function(){if(talk!==current||chat||D.hidden)return;App.set('talk.voiceNotice','1');toggleVoice()}],['Cancel',function(){}]]);return}
+ toggleVoice()});
 on2('k-u',function(){mute(!muted)});on2('k-y',function(){var l=tongues();App.set('talk.tongue',l[(l.indexOf(tongue())+1)%l.length]);voice(true)});
 D.addEventListener('visibilitychange',function(){if(D.hidden&&chat)voice(false)});
+
+function talkSettings(){lists();if(App.get('talk.off')!=='1'){App.models();if(App.ears())App.voices(tongue())}}
+// </Talk>
 
 // ---- size, width, colours: kept for each kind of screen
 function shape(){var w=W.innerWidth,h=Math.max(W.innerHeight,App.tall()||0); // the keyboard does not make it another screen
@@ -559,7 +572,8 @@ each($('theme').children,function(b){b.addEventListener('click',function(){theme
 on2('face',function(){hold(function(){face=face==='sans'?'serif':'sans';flag('sans',face==='sans')});App.set('face',face)});on2('src',function(){sheet(false);code()});on2('pr',function(){sheet(false);print1()});
 each([['gl',-1],['gr',1]],function(g){var e=$(g[0]),x=null,w0;e.addEventListener('pointerdown',function(ev){x=ev.clientX;w0=P.getBoundingClientRect();w0=w0.right-w0.left-44;if(e.setPointerCapture)e.setPointerCapture(ev.pointerId)});
  e.addEventListener('pointermove',function(ev){if(x==null)return;var v=Math.round((w0+2*g[1]*(ev.clientX-x))/(size*(face==='sans'?.5:.42)));hold(function(){wide=Math.max(20,Math.min(ALL,v))})});e.addEventListener('pointerup',function(){x=null;keep()});e.addEventListener('pointercancel',function(){x=null})});
-function sheet(yes){$('aa').hidden=!yes;if(yes){fit();lists();if(App.get('talk.off')!=='1')App.models();if(App.ears()&&App.get('talk.off')!=='1')App.voices(tongue())}}
+function sheet(yes){$('aa').hidden=!yes;if(yes){fit();if(typeof talkSettings==='function')talkSettings()}}
+on2('privacy',function(){App.privacy()});
 function print1(n){ // not before all of it is set
  if(!doc||!n&&!leave())return;var turn=doc.turn;n=n||1;each(P.querySelectorAll('.tx,pre[data-lang]'),set);var more=n<25&&P.querySelectorAll('.tx:not(.k),pre[data-lang]:not(.k)').length;W.setTimeout(function(){if(!doc||doc.turn!==turn)return;if(more)print1(n+1);else App.print(doc.title||doc.name)},more?120:300)}
 
@@ -587,7 +601,7 @@ D.addEventListener('keydown',function(ev){
  var c=ev.ctrlKey||ev.metaKey,k=ev.key,f=true;held=ev.shiftKey;
  if(k==='Escape')f=goBack();
  else if(c&&/^[zy]$/i.test(k)&&/^(INPUT|TEXTAREA)$/.test(ev.target.tagName)&&ev.target.type!=='range'&&!(ed&&ev.target===ed.t))f=false;
- else if(talk&&c&&/^[zyeb\/]$/.test(k))f=false;else if(c&&k==='k'){if(talk)$('k-q').focus();else begin(chosen()||picked1())}else if(talk&&chat&&c&&k==='m')mute(!muted);
+ else if(talk&&c&&/^[zyeb\/]$/.test(k))f=false;else if(c&&k==='k'&&!has('alone')){if(talk)$('k-q').focus();else begin(chosen()||picked1())}else if(talk&&chat&&c&&k==='m')mute(!muted);
  else if(ev.altKey&&k==='ArrowDown'&&doc&&doc.next)go(doc.next[0]);else if(ev.altKey&&k==='ArrowUp'&&doc&&doc.prev)go(doc.prev[0]);
  else if(ev.altKey&&(k==='ArrowLeft'||k==='ArrowRight')){hold(function(){wide=Math.max(20,Math.min(ALL,wide+(k==='ArrowLeft'?-4:4)))});keep()}
  else if(!c)f=false;
@@ -602,7 +616,9 @@ function goBack(){ // what Back closes first; false: nothing left to close here
 W.on=function(what,x){
  if(what==='opened')show(true);
  else if(what==='followed'){if(!leave())failedEdit(ed,'The file changed before this edit could be saved.');if(talk)moved();list=call('files');show(false);if(shown1()&&tab==='files')side()}
+// <Talk>
  else if(what==='talk')answer(x);else if(what==='ear')heard(x);else if(what==='spoke'){if(x.n===speaking){speaking=0;listen();signs()}}else if(what==='account')account(x);else if(what==='mark')marked();else if(what==='models')lists();else if(what==='voices'){mouths[x.lang]=x.all;mouth()}
+// </Talk>
  else if(what==='home')home();
  else if(what==='night')colours();
  else if(what==='files'){var n=list&&list.files.length,r=doc&&call('around');list=call('files');reading=false;shelf();
@@ -614,8 +630,8 @@ W.on=function(what,x){
  else if(what==='deleted'){if($('q').value&&!x[2])seek();say(x[2]?x[1]+' could not be brought back: '+x[2]:'Deleted '+x[1],[['Bring it back',function(){if(leave())App.restore(x[0])}]],true)}
  else if(what==='saved'){list=call('files');if(shown1()&&tab==='files')side();if(ed)sync();if(ed&&ed.bad)return;if(doc&&!ed)draw(call('page',false));else if(doc){var a=call('around');if(!a||a.turn!==doc.turn)return;doc.dirty=a.dirty;bar()}say('Saved')}
  else if(what==='conflict'){if(doc)ask('This file was changed by something else.',[['Keep mine',function(){if(leave())App.save(doc.turn,true)}],['Take the other',function(){ed=null;flag('open',false);App.reload(doc.turn)}],['Save mine as a copy',function(){if(leave())App.create(doc.turn,doc.name)}]])}
- else if(what==='copy'){if(doc)ask('This file cannot be written to. Your changes are kept inside Inkwell.',[['Save a copy',function(){if(leave())App.create(doc.turn,x)}]])}
+ else if(what==='copy'){if(doc)ask('This file cannot be written to. Your changes are kept inside Emdillo.',[['Save a copy',function(){if(leave())App.create(doc.turn,x)}]])}
  else if(what==='problem'){goal='';if(reading){reading=false;if(shown1()&&tab==='files')side()}say(x,null,true);if(!doc)home()}
  else if(what==='folder'){stopSearch();list=call('files');reading=true;$('q').value='';tab='files';panel(true)}
  else if(what==='leaving'){sync();mark();return !ed||!ed.bad}};
-theme=App.get('theme')||'auto';face=App.get('face')||'serif';flag('sans',face==='sans');colours();alone();if(pinned&&App.get('dock')&&W.innerWidth>=900)panel(true);App.ready();
+theme=App.get('theme')||'auto';face=App.get('face')||'serif';flag('sans',face==='sans');colours();if(typeof alone==='function')alone();else flag('alone',true);if(pinned&&App.get('dock')&&W.innerWidth>=900)panel(true);App.ready();

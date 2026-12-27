@@ -69,7 +69,7 @@ final class Voice {
         hearing = 0;
         if (!running || n == 0) return;
         if (yes) { listen(tongue, n); return; }
-        out.event("ear", Json.of("n", n, "end", true, "no", true, "why", "Inkwell may not use the microphone. You can allow it in Android's settings"));  // no: it is not to be tried again by itself
+        out.event("ear", Json.of("n", n, "end", true, "no", true, "why", "Emdillo may not use the microphone. You can allow it in Android's settings"));  // no: it is not to be tried again by itself
     }
 
     // A cancelled recognizer can still deliver callbacks. Never reuse it for another phrase.
@@ -107,7 +107,7 @@ final class Voice {
             retire();
             heard(null, e == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || e == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ? "This device does not understand speech in this language yet"
                     : e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || e == SpeechRecognizer.ERROR_SERVER ? "The device's speech service cannot be reached"
-                    : e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Inkwell may not use the microphone. You can allow it in Android's settings" : "The microphone is not available (" + e + ")");
+                    : e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Emdillo may not use the microphone. You can allow it in Android's settings" : "The microphone is not available (" + e + ")");
         }
         @Override public void onReadyForSpeech(Bundle b) { }
         @Override public void onBeginningOfSpeech() { }
@@ -203,7 +203,7 @@ final class Voice {
         catch (ActivityNotFoundException | SecurityException e) { away = null; out.event("problem", Json.quote("Open Android's settings and search for text-to-speech")); }
     }
 
-    /** Inkwell is in front again. If the voices were being looked after, the engine may be another one now. */
+    /** Emdillo is in front again. If the voices were being looked after, the engine may be another one now. */
     void back() {
         if (closed) return;
         running = true;

@@ -14,27 +14,20 @@ import android.content.Intent;
 import android.content.UriPermission;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.LocaleList;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.provider.DocumentsContract;
-import android.util.Log;
-import android.view.ActionMode;
-import android.view.Menu;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -62,6 +55,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
@@ -69,23 +63,19 @@ import java.util.concurrent.Executors;
 
 /** What only Android can do: the window, the file pickers, reading and writing. The rest is in Core and in the page. */
 public final class Main extends Activity {
-    private static final int FILE = 1, FOLDER = 2, MAKE = 3, SIGN = 4;
+    private static final int FILE = 1, FOLDER = 2, MAKE = 3;
     private static final String HOST = "appassets.androidplatform.net";  // set aside by Google for pages inside an app; never on the network
     private static final int RW = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-    private static Core core;  // one for as long as the app lives, whatever happens to its window
-    private static Talk talk;
-    private static Account account;
-    private static Gpt gpt;
-    private static Executor away, asks;  // for what goes over the network: signing in, and which models there are
-    private static volatile Main now;
+    static Core core;  // one for as long as the app lives, whatever happens to its window
+    static volatile Main now;
 
-    private final Handler hand = new Handler(Looper.getMainLooper());
+    final Handler hand = new Handler(Looper.getMainLooper());
     private final List<String> waiting = new ArrayList<>();
     private FrameLayout root;
     private WebView web;
     private boolean ready;
     private long walked;
-    private Voice voice;
+    private Bridge bridge;
     private String making;  // source of the outstanding picker request, empty for a blank note
 
     @Override protected void onCreate(Bundle old) {
@@ -96,16 +86,8 @@ public final class Main extends Activity {
         if (first) {
             Executor io = Executors.newSingleThreadExecutor(), slow = Executors.newSingleThreadExecutor();
             core = new Core(new File(getFilesDir(), "mdink"), new Files(getApplicationContext()), OUT, io, slow);
-            File home = new File(getFilesDir(), "mdink");
-            account = new Account(new File(home, "chatgpt"), "https://auth.openai.com", "https://api.openai.com/v1");
-            gpt = new Gpt(account, new File(home, "talks"));
-            talk = new Talk(core, OUT, gpt);
-            if (core.get("talk.anew").matches("[0-9a-f]{32}")) gpt.fresh(core.get("talk.anew"));  // asked for in 0.2.2, and not done yet
-            core.set("talk.anew", "");
-            away = Executors.newSingleThreadExecutor(); asks = Executors.newSingleThreadExecutor();
-            if (!account.ready()) for (String k : new String[]{"code", "with", "agent", "models"}) core.set("talk." + k, "");  // some are of older versions
         }
-        voice = new Voice(this, OUT, core);
+        bridge = new Bridge(first);
         getWindow().setDecorFitsSystemWindows(false);
         root = new FrameLayout(this);
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() { @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets w) {
@@ -113,19 +95,20 @@ public final class Main extends Activity {
             v.setPadding(i.left, i.top, i.right, i.bottom);
             return WindowInsets.CONSUMED;
         } });
-        web = new Page(this);
+        web = bridge.view();
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setGeolocationEnabled(false);
-        s.setBlockNetworkLoads(true);  // the permission is for ChatGPT alone, once the user has signed in; a document cannot reach the network
+        s.setBlockNetworkLoads(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setTextZoom(100);  // the page has its own sizes
         web.setBackgroundColor(Color.TRANSPARENT);
-        web.addJavascriptInterface(new Bridge(), "App");
+        web.addJavascriptInterface(bridge, "App");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new WebChromeClient() { @Override public boolean onConsoleMessage(ConsoleMessage m) {
-            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) trouble(m.message() + " (" + String.valueOf(m.sourceId()).replaceAll(".*/", "") + ":" + m.lineNumber() + ")");
+            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) trouble("Page error at line " + m.lineNumber());
             return true;
         } });
         root.addView(web);
@@ -141,84 +124,25 @@ public final class Main extends Activity {
         Uri u = given(i);
         String last = core.get("last"), was = old == null ? "" : old.getString("document", "");
         if (!first && core.has() && (again || u == null)) tell("opened", "null");
-        else if (first && !was.isEmpty()) core.open(was, true);  // Android had closed Inkwell to make room: the same document again, also one from another app, which is not the last of the recent ones
+        else if (first && !was.isEmpty()) core.open(was, true);  // Android had closed Emdillo to make room: the same document again, also one from another app, which is not the last of the recent ones
         else if (u != null && (!again || last.isEmpty())) open(u, i.getFlags(), again);
         else if (!last.isEmpty()) core.open(last, true);
         else tell("home", "null");
         if (!first && !core.get("folder").isEmpty()) tell("files", "null");
     }
 
-    private static final Core.Out OUT = new Core.Out() {
+    static final Core.Out OUT = new Core.Out() {
         @Override public void event(String name, String json) { relay(name, json); }
-        @Override public void moved(String old, String now) { Gpt g = gpt; if (g != null) g.moved(Talk.key(old), Talk.key(now)); }
-        @Override public void made(String id) { Gpt g = gpt; if (g != null) g.fresh(Talk.key(id)); }
+        @Override public void moved(String old, String id) { Features.moved(old, id); }
+        @Override public void made(String id) { Features.made(id); }
     };
-
-    // ---- the user's ChatGPT account
-
-    /** OpenAI's page, in the user's own browser, as a sheet over Inkwell: so Inkwell stays awake and hears at once when the user is done. */
-    private void signIn(final boolean other) {
-        away.execute(new Runnable() { @Override public void run() {
-            try {
-                final Uri u = Uri.parse(account.begin(other, new Account.After() {
-                    @Override public void coming() { OUT.event("account", Json.of("coming", true)); }
-                    @Override public void in(String email) { if (other) gpt.forget(); OUT.event("account", Json.of("in", true, "email", email)); shut(); names(); }
-                    @Override public void not(String why) { OUT.event("account", Json.of("why", why)); shut(); }
-                }));
-                hand.post(new Runnable() { @Override public void run() {
-                    Intent i = new Intent(Intent.ACTION_VIEW, u);
-                    Bundle b = new Bundle();
-                    b.putBinder("android.support.customtabs.extra.SESSION", null);
-                    Rect w = getWindowManager().getCurrentWindowMetrics().getBounds();
-                    String x = "androidx.browser.customtabs.extra.";  // browsers that do not know these open a whole tab
-                    i.putExtras(b).putExtra(x + "INITIAL_ACTIVITY_HEIGHT_PX", w.height() * 9 / 10).putExtra(x + "INITIAL_ACTIVITY_WIDTH_PX", Math.min(w.width() / 2, (int) (480 * getResources().getDisplayMetrics().density)));
-                    ResolveInfo r = getPackageManager().resolveActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/")).addCategory(Intent.CATEGORY_BROWSABLE), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY));
-                    if (r != null && r.activityInfo != null && !r.activityInfo.packageName.equals("android")) i.setPackage(r.activityInfo.packageName);  // OpenAI wants the browser, also where the ChatGPT app would take it
-                    try { try { startActivityForResult(i, SIGN); } catch (ActivityNotFoundException e) { startActivityForResult(i.setPackage(null), SIGN); } }
-                    catch (ActivityNotFoundException e) { account.cancel(); tell("account", Json.of("why", "This device has no browser to sign in with")); }
-                } });
-            } catch (IOException e) { OUT.event("account", Json.of("why", Core.why(e))); }
-        } });
-    }
-
-    /** Signed in, or not: the browser's sheet has nothing more to say. */
-    private static void shut() {
-        final Main m = now;
-        if (m != null) m.runOnUiThread(new Runnable() { @Override public void run() { m.finishActivity(SIGN); } });
-    }
-
-    private void signOut() {
-        new Thread("sign-out") { @Override public void run() {  // it waits for nothing else
-            gpt.stop();
-            boolean told = false;
-            try {
-                told = account.leave(new Runnable() { @Override public void run() {
-                    gpt.stop();  // also what was asked in the meantime
-                    gpt.forget();
-                    core.set("talk.models", "");
-                    OUT.event("models", "null");
-                } });
-            } catch (IOException e) { trouble("sign-out: " + e); }
-            if (!account.ready()) OUT.event("account", Json.of("in", false, "told", told));  // or somebody has signed in again meanwhile
-        } }.start();
-    }
-
-    /** Which models there are for this account. */
-    private static void names() {
-        if (account.ready()) asks.execute(new Runnable() { @Override public void run() {
-            try {
-                core.set("talk.models", gpt.models());
-                if (!account.ready()) core.set("talk.models", "");  // signed out while the answer was on its way
-                OUT.event("models", "null");
-            } catch (IOException | RuntimeException e) { /* then those that are known */ }
-        } });
-    }
 
     // ---- when something goes wrong, it should be possible to say what
 
     private static final List<String> TROUBLE = Collections.synchronizedList(new ArrayList<String>());
 
-    private static void trouble(String what) { Log.w("Inkwell", what); if (TROUBLE.size() < 20) TROUBLE.add(what); }
+    // Console messages, filenames and provider error descriptions can include private text.
+    static void trouble(String what) { synchronized (TROUBLE) { if (TROUBLE.size() < 20) TROUBLE.add(what); } }
 
     private final Runnable late = new Runnable() { @Override public void run() {
         if (!ready && !isFinishing()) new AlertDialog.Builder(Main.this).setTitle("The page did not start").setMessage(health()).setPositiveButton("Try again", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { recreate(); } }).show();
@@ -226,7 +150,7 @@ public final class Main extends Activity {
 
     private String health() {
         PackageInfo v = WebView.getCurrentWebViewPackage();
-        StringBuilder b = new StringBuilder("Inkwell 0.4.2 on Android " + Build.VERSION.RELEASE + ", " + Build.MODEL + ", WebView " + (v == null ? "none" : v.versionName) + "\n");
+        StringBuilder b = new StringBuilder("Emdillo 0.4.4 on Android " + Build.VERSION.RELEASE + ", " + Build.MODEL + ", WebView " + (v == null ? "none" : v.versionName) + "\n");
         synchronized (TROUBLE) { for (String t : TROUBLE) b.append("- ").append(t).append('\n'); }
         for (ApplicationExitInfo x : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(getPackageName(), 0, 5))
             if (x.getReason() == ApplicationExitInfo.REASON_ANR || x.getReason() == ApplicationExitInfo.REASON_CRASH || x.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) b.append("- ").append(new java.util.Date(x.getTimestamp())).append(": ").append(x.getDescription()).append('\n');
@@ -235,9 +159,15 @@ public final class Main extends Activity {
 
     /** The document that another app hands over, if any. */
     private static Uri given(Intent i) {
-        String a = i.getAction();
-        Uri u = Intent.ACTION_VIEW.equals(a) || Intent.ACTION_EDIT.equals(a) ? i.getData() : Intent.ACTION_SEND.equals(a) ? i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : null;
-        return u != null && "content".equals(u.getScheme()) ? u : null;
+        try {
+            String a = i.getAction();
+            Uri u = Intent.ACTION_VIEW.equals(a) || Intent.ACTION_EDIT.equals(a) ? i.getData() : Intent.ACTION_SEND.equals(a) ? i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : null;
+            return content(u) ? u : null;
+        } catch (RuntimeException e) { return null; } // malformed extras from another application
+    }
+
+    private static boolean content(Uri u) {
+        return u != null && "content".equals(u.getScheme()) && u.getAuthority() != null && !u.getAuthority().isEmpty();
     }
 
     private void open(Uri u, int flags, boolean quiet) {
@@ -249,7 +179,7 @@ public final class Main extends Activity {
     private void keep(Uri u, int flags) {
         for (int f : new int[]{flags, flags & Intent.FLAG_GRANT_READ_URI_PERMISSION}) {
             if (f == 0) continue;
-            try { getContentResolver().takePersistableUriPermission(u, f); return; } catch (SecurityException e) { /* for now only */ }
+            try { getContentResolver().takePersistableUriPermission(u, f); return; } catch (SecurityException | IllegalArgumentException e) { /* for now only */ }
         }
     }
 
@@ -279,7 +209,7 @@ public final class Main extends Activity {
         super.onResume();
         hand.removeCallbacks(look);
         hand.post(look);
-        voice.back();
+        bridge.back();
         String f = core.get("folder");
         if (!f.isEmpty() && System.currentTimeMillis() - walked > 10000) { walked = System.currentTimeMillis(); core.folder(f, core.get("folder.name")); }
     }
@@ -291,7 +221,7 @@ public final class Main extends Activity {
     }
 
     @Override protected void onStop() {
-        voice.stop();
+        bridge.stop();
         super.onStop();
     }
 
@@ -305,13 +235,13 @@ public final class Main extends Activity {
         if (now == this) now = null;
         hand.removeCallbacksAndMessages(null);
         ready = false;
-        voice.close();
+        bridge.close();
         if (web != null) { root.removeView(web); web.destroy(); web = null; }
         super.onDestroy();
     }
 
     @Override public void onRequestPermissionsResult(int what, String[] names, int[] said) {
-        if (what == Voice.ASK) voice.asked(said.length > 0 && said[0] == PackageManager.PERMISSION_GRANTED);
+        bridge.permission(what, said);
     }
 
     @Override public void onConfigurationChanged(Configuration c) {
@@ -331,7 +261,7 @@ public final class Main extends Activity {
         if (m != null) m.hand.post(new Runnable() { @Override public void run() { m.tell(name, json); } });
     }
 
-    private void tell(String name, String json) {
+    void tell(String name, String json) {
         String js = "on(" + Json.quote(name) + "," + json + ")";
         if (ready && web != null) web.evaluateJavascript(js, null); else waiting.add(js);
     }
@@ -357,7 +287,7 @@ public final class Main extends Activity {
     }
 
     @Override protected void onActivityResult(int what, int result, Intent data) {
-        if (what == SIGN) { hand.postDelayed(new Runnable() { @Override public void run() { if (account.waiting()) tell("account", Json.of("yet", true)); } }, 1000); return; }
+        if (bridge.returned(what)) return;
         Uri u = result == RESULT_OK && data != null ? data.getData() : null;
         String from = making;
         if (what == MAKE) {
@@ -365,21 +295,24 @@ public final class Main extends Activity {
             if (from == null) return;
         }
         if (u == null) return;
-        keep(u, RW);
+        if (!content(u) || (what == FOLDER && !DocumentsContract.isTreeUri(u))) {
+            tell("problem", Json.quote("The picker did not return a usable document or folder."));
+            return;
+        }
+        keep(u, data.getFlags() & RW);
         if (what == FILE) core.open(u.toString());
         else if (what == MAKE) { if (from.isEmpty()) core.fresh(u.toString()); else core.saveAs(u.toString(), from); }
         else if (what == FOLDER) {
             walked = System.currentTimeMillis();
-            String name = u.getLastPathSegment();
-            try { name = new Files(this).info(DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u)).toString()).name; } catch (IOException | RuntimeException e) { /* that will do */ }
-            core.folder(u.toString(), name);
+            core.folder(u.toString(), null);
             core.flush();
             tell("folder", "null");
         }
     }
 
     /** What the page can ask for. It is the app's own page; a document cannot run anything. */
-    public final class Bridge {
+    public final class Bridge extends Features {
+        Bridge(boolean first) { super(Main.this, first); }
         @JavascriptInterface public String page(boolean fresh) { return core.page(fresh); }
         @JavascriptInterface public String around() { return core.around(); }
         /** The height of the window without regard to the keyboard. */
@@ -397,48 +330,30 @@ public final class Main extends Activity {
         @JavascriptInterface public String tick(int n, int line) { return core.tick(n, line); }
         @JavascriptInterface public String step(int n, boolean back) { return core.step(n, back); }
         @JavascriptInterface public String get(String k) { return core.get(k); }
-        @JavascriptInterface public void set(String k, String v) { core.set(k, v); core.flush(); }
+        @JavascriptInterface public void set(String k, String v) {
+            if (k == null || v == null || !k.matches("tree|theme|face|order|pin|dock|size\\.(compact|sideways|medium|expanded)|talk\\.(answers|hello|mute|off|tongue|voice|voiceNotice|with|read\\.[a-z]{2,3})")) return;
+            if (v.length() > ("tree".equals(k) ? 2 << 20 : 4096)) return;
+            core.set(k, v); core.flush();
+        }
         @JavascriptInterface public void seen(int line) { core.seen(line); }
         @JavascriptInterface public void open(String id) { core.open(id); }
         @JavascriptInterface public void save(int turn, boolean sure) { core.save(turn, sure); }
         @JavascriptInterface public void reload(int turn) { core.reload(turn); }
         @JavascriptInterface public boolean follow(String href) { return core.follow(href); }
         @JavascriptInterface public boolean night() { return Main.this.night(); }
-        @JavascriptInterface public void oops(String what) { trouble(what); }
+        @JavascriptInterface public void oops(String what) { trouble("Page error"); }
 
-        // talking about the text
-        @JavascriptInterface public String talk(int turn, int a, int z) { return talk.begin(turn, a, z); }
-        @JavascriptInterface public String ask(int turn, String text, String who, String focus, String part) { return talk.ask(turn, text, who, focus, part); }
-        @JavascriptInterface public String hush() { return talk.hush(); }
-        @JavascriptInterface public String keep() { return talk.keep(); }
-        @JavascriptInterface public String where() { return talk.where(); }
-        @JavascriptInterface public void models() { names(); }
-        @JavascriptInterface public boolean fresh(int turn) { return talk.fresh(turn); }
-        @JavascriptInterface public String now() { return talk.text(); }
-        @JavascriptInterface public boolean account() { return account.ready(); }
-        @JavascriptInterface public String email() { return account.email(); }
-        @JavascriptInterface public void signIn(boolean other) { Main.this.signIn(other); }
-        @JavascriptInterface public void signOut() { Main.this.signOut(); }
-        @JavascriptInterface public boolean ears() { return voice.can(); }
-        @JavascriptInterface public void listen(final String lang, final int n) { hand.post(new Runnable() { @Override public void run() { voice.listen(lang, n); } }); }
-        @JavascriptInterface public void deaf() { hand.post(new Runnable() { @Override public void run() { voice.deaf(); } }); }
-        @JavascriptInterface public void speak(final String text, final String lang, final int n) { hand.post(new Runnable() { @Override public void run() { voice.speak(text, lang, n); } }); }
-        @JavascriptInterface public void voices(final String lang) { hand.post(new Runnable() { @Override public void run() { voice.voices(lang); } }); }
-        @JavascriptInterface public void more(final String lang) { hand.post(new Runnable() { @Override public void run() { voice.more(lang); } }); }
-        @JavascriptInterface public void quiet() { hand.post(new Runnable() { @Override public void run() { voice.quiet(); } }); }
-
-        /** The languages this device is set to, and English. */
-        @JavascriptInterface public String tongues() {
-            LocaleList l = getResources().getConfiguration().getLocales();
-            StringBuilder b = new StringBuilder();
-            for (int i = 0; i <= l.size(); i++) {
-                Locale x = i < l.size() ? l.get(i) : Locale.US;
-                if (!("," + b).contains("," + x.getLanguage() + "-")) b.append(b.length() > 0 ? "," : "").append(x.getLanguage()).append('-').append(x.getCountry().isEmpty() ? x.getLanguage().toUpperCase(Locale.ROOT) : x.getCountry());
-            }
-            return b.toString();
+        @JavascriptInterface public void privacy() {
+            try (InputStream i = getAssets().open("privacy.txt")) {
+                final String policy = new String(i.readAllBytes(), StandardCharsets.UTF_8);
+                hand.post(new Runnable() { @Override public void run() {
+                    if (web != null && !isFinishing()) new AlertDialog.Builder(Main.this)
+                            .setTitle("Privacy policy").setMessage(policy).setPositiveButton("Close", null).show();
+                } });
+            } catch (IOException e) { OUT.event("problem", Json.quote("The privacy policy could not be opened.")); }
         }
 
-        @JavascriptInterface public void copy(final String text) { hand.post(new Runnable() { @Override public void run() { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Inkwell", text)); } }); }
+        @JavascriptInterface public void copy(final String text) { hand.post(new Runnable() { @Override public void run() { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Emdillo", text)); } }); }
 
         @JavascriptInterface public String notices() {
             try (InputStream i = getAssets().open("notices.txt")) { return health() + "\n" + new String(i.readAllBytes(), StandardCharsets.UTF_8); } catch (IOException e) { return health(); }
@@ -483,34 +398,14 @@ public final class Main extends Activity {
 
         @JavascriptInterface public void print(final String title) {
             hand.post(new Runnable() { @Override public void run() {
-                if (web != null) getSystemService(PrintManager.class).print(title, web.createPrintDocumentAdapter(title), new PrintAttributes.Builder().build());
+                if (web == null || isFinishing()) return;
+                PrintManager printer = getSystemService(PrintManager.class);
+                if (printer != null) try {
+                    printer.print(title, web.createPrintDocumentAdapter(title), new PrintAttributes.Builder().build());
+                    return;
+                } catch (RuntimeException e) { /* unavailable on this device */ }
+                tell("problem", Json.quote("Printing is unavailable on this device."));
             } });
-        }
-    }
-
-    /** Adds Talk to what Android offers for marked words. */
-    private static final class Page extends WebView {
-        private static final int TALK = 0x7d1;
-        Page(Context c) { super(c); }
-
-        @Override public ActionMode startActionMode(final ActionMode.Callback own, int type) {
-            if (type != ActionMode.TYPE_FLOATING || !core.has() || core.get("talk.off").equals("1")) return super.startActionMode(own, type);
-            return super.startActionMode(new ActionMode.Callback2() {
-                @Override public boolean onCreateActionMode(ActionMode m, Menu l) { return own.onCreateActionMode(m, l); }
-                @Override public boolean onPrepareActionMode(ActionMode m, Menu l) {
-                    boolean other = own.onPrepareActionMode(m, l);
-                    if (l.findItem(TALK) != null) return other;
-                    l.add(Menu.NONE, TALK, 0, "Talk").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-                    return true;
-                }
-                @Override public boolean onActionItemClicked(ActionMode m, MenuItem i) {
-                    if (i.getItemId() != TALK) return own.onActionItemClicked(m, i);
-                    OUT.event("mark", "null");  // the page unmarks the words, and that closes the menu
-                    return true;
-                }
-                @Override public void onDestroyActionMode(ActionMode m) { own.onDestroyActionMode(m); }
-                @Override public void onGetContentRect(ActionMode m, View v, Rect r) { if (own instanceof ActionMode.Callback2) ((ActionMode.Callback2) own).onGetContentRect(m, v, r); else super.onGetContentRect(m, v, r); }
-            }, type);
         }
     }
 
@@ -521,9 +416,11 @@ public final class Main extends Activity {
         @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
             Uri u = r.getUrl();
             String p = u.getPath();
-            if ("data".equals(u.getScheme())) return null;
+            if (!r.isForMainFrame() && "data".equals(u.getScheme())) return null;
             try {
-                if (!"https".equals(u.getScheme()) || !HOST.equals(u.getHost()) || p == null || p.contains("..")) return missing();
+                if (!"GET".equals(r.getMethod()) || !"https".equals(u.getScheme()) || !HOST.equals(u.getEncodedAuthority())
+                        || p == null || !p.startsWith("/") || p.contains("..") || p.indexOf('\\') >= 0
+                        || r.isForMainFrame() != p.equals("/")) return missing();
                 String name = p.equals("/") ? "page.html" : p.substring(1), type = type(name);
                 if (type == null) return missing();
                 // WebView consumes and closes the stream. Do not copy entire images into the Java heap.
@@ -533,7 +430,7 @@ public final class Main extends Activity {
                     InputStream i = getContentResolver().openInputStream(Uri.parse(id));
                     if (i != null) return answer(200, type, i);
                 }
-            } catch (IOException | RuntimeException e) { Log.w("Inkwell", "Resource unavailable: " + e.getClass().getSimpleName()); }
+            } catch (IOException | RuntimeException e) { trouble("Resource unavailable"); }
             return missing();
         }
 
@@ -546,7 +443,11 @@ public final class Main extends Activity {
     private static WebResourceResponse missing() { return answer(404, "text/plain", new ByteArrayInputStream(new byte[0])); }
 
     private static WebResourceResponse answer(int code, String type, InputStream data) {
-        return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, code, code == 200 ? "OK" : "Not Found", Collections.singletonMap("Cache-Control", "no-store"), data);
+        HashMap<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Content-Type-Options", "nosniff");
+        if ("image/svg+xml".equals(type)) headers.put("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, code, code == 200 ? "OK" : "Not Found", headers, data);
     }
 
     private static String type(String name) {
@@ -647,6 +548,12 @@ public final class Main extends Activity {
             } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) { throw new IOException("Android does not allow it here"); }
         }
 
+        @Override public String folderName(String folder) {
+            Uri u = Uri.parse(folder);
+            try { return info(DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u)).toString()).name; }
+            catch (IOException | RuntimeException e) { return u.getLastPathSegment(); }
+        }
+
         @Override public List<Core.Info> walk(String folder) throws IOException {
             Uri tree = Uri.parse(folder);
             List<Core.Info> out = new ArrayList<>();
@@ -655,13 +562,18 @@ public final class Main extends Activity {
             todo.add(new String[]{DocumentsContract.getTreeDocumentId(tree), ""});
             String[] want = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
                     DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_FLAGS};
-            for (String[] d; (d = todo.poll()) != null && out.size() < 20000; ) {
+            int pathBudget = 8 << 20;
+            for (String[] d; (d = todo.poll()) != null; ) {
                 if (!visited.add(d[0])) continue;
                 try (Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, d[0]), want, null, null, null)) {
                     if (c == null) { if (d[1].isEmpty()) throw new FileNotFoundException(); continue; }
-                    while (out.size() < 20000 && c.moveToNext()) {
+                    while (c.moveToNext()) {
                         String id = c.getString(0), name = c.getString(1);
                         if (id == null || name == null || name.isEmpty() || name.contains("/") || name.startsWith(".") || name.equals("node_modules")) continue;
+                        if (out.size() >= 20000) throw new IOException("over 20,000 items. Choose a smaller folder");
+                        if (id.length() > 16384 || name.length() + d[1].length() > 4096
+                                || (pathBudget -= id.length() + name.length() + d[1].length()) < 0)
+                            throw new IOException("file paths are too long. Choose a smaller folder");
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) {
                             todo.add(new String[]{id, d[1] + name + "/"});
                             out.add(new Core.Info(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), name, d[1] + name + "/", 0, 0, true));

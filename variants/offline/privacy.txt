@@ -1,0 +1,24 @@
+Emdillo privacy policy
+
+Offline edition · Updated 27 December 2026
+
+What stays on your device
+Emdillo edits Markdown on your device. This edition has no internet or microphone permission and requires no account. It sends no notes, usage data or crash reports to the developer. It contains no ads or analytics.
+
+Files you choose
+Emdillo opens files you select or another app passes to it. When you select a folder, Emdillo can list and search notes in its subfolders and load local images. Android may let it keep access so you can reopen files. Your file provider handles changes you make, including saves and deletions. A cloud provider may sync or back up your files using its own network access.
+
+Drafts and recovery
+To resume your work, Emdillo keeps settings, file locations, titles, folder indexes, reading positions and drafts in private app storage. It can keep earlier versions, discarded edits and copies of about 20 recently deleted notes for recovery. Deleting a file can leave these copies behind. Private data can remain until replaced, removed or cleared.
+
+Other apps and services
+Copying puts text on the Android clipboard, where other apps may read it. Printing gives the document and its title to Android and the print service you choose. Opening a web, email or phone link passes its address to another app. These services handle what they receive under their own policies.
+
+Backups and removal
+Emdillo disables Android cloud backup of its private data. Some devices can still transfer drafts, settings and recovery copies to another device. Emdillo asks Android to exclude Talk credentials and conversations from transfer.
+If you updated from an edition with Talk, old account details, sign-in tokens and conversation summaries may remain in private storage. This edition does not use them.
+Save any drafts you want to keep. To erase all private app data, clear Emdillo’s storage in Android settings or uninstall it. Manage saved files and copies held by other services separately.
+
+Privacy questions
+Contact the developer, Michał Karpowicz, at https://github.com/mkarpowi/mdink/issues
+Issues are public. Keep personal details, notes and other sensitive information out of your report.

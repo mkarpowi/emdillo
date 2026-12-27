@@ -1,10 +1,27 @@
-<img src="logo/icon.svg" width="88" alt="">
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="logo/signature-dark.svg"><img src="logo/signature.svg" width="340" alt="Emdillo"></picture></h1>
 
-# Inkwell
+Emdillo is a Markdown reader and editor for Android 13 and later. Open a file, tap the pencil, then tap a paragraph to edit its Markdown while the rest of the page stays formatted.
 
-*Until version 0.2.2 this app was called mdink. It is the same app: an update installs over it and keeps everything.*
+<p>
+  <img src="publication/art/previews/01-reading.png" width="30%" alt="Reading a field note with a checklist">
+  <img src="publication/art/previews/02-editing.png" width="30%" alt="Editing a paragraph above a formatted table">
+  <img src="publication/art/previews/03-chart.png" width="30%" alt="A pie chart in night mode">
+</p>
 
-Reads and writes Markdown on Android phones, foldables and tablets. It opens as a reader; the pencil switches on writing, where the piece you tap shows its Markdown and the rest stays typeset.
+These [interface previews](publication/art/README.md) use the offline editor in Chromium with sample notes.
+
+## Choose an edition
+
+| Edition | Features | Privacy |
+| --- | --- | --- |
+| Offline | Editor, search and document tools. No network or microphone permission. | [Offline policy](variants/offline/privacy.txt) |
+| Full | All offline features plus optional Talk with ChatGPT and voice input. | [Full policy](variants/full/privacy.txt) |
+
+Both editions use the same Android package, `io.github.mkarpowi.mdink`, previously named mdink and Inkwell. Installing one edition can replace the other. Save your drafts before switching. To disconnect your ChatGPT account, sign out in the full edition before installing the offline edition.
+
+[Build and test](#build-and-test) · [Review of 0.4.4](publication/review.md)
+
+## Reading and writing
 
 - Formulas (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) with KaTeX, tables, tasks, footnotes, alerts, code with colours.
 - Diagrams written as text, in Mermaid's way, are drawn in the type and colours of the page: flowcharts, sequences, states, classes, entities, mind maps and pies. While you write one, the picture stands beside its text and follows it; a mistake is named with its line, and the last good picture stays. The button with three boxes starts one. Other kinds (Gantt, timeline and so on) are shown as code.
@@ -15,9 +32,8 @@ Reads and writes Markdown on Android phones, foldables and tablets. It opens as 
 - Three text sizes for hand and three for desk, size and width by hand, paper, white and night; kept separately for each kind of screen.
 - Changes are written when you save. Until then they are kept inside the app. If another program changes the file, the page follows, or asks.
 - Files that are not UTF-8 can be read but not changed.
-- Talk about a passage, or the whole file, with ChatGPT, and see the text change as you speak or type. Optional: Inkwell is whole without it.
 
-## Talk
+## Talk in the full APK
 
 Mark a passage and tap **Talk**, or tap the speech bubble for the whole file. Say what should change, or just ask. While you talk, highlight any words, also new ones, and what you say next is about those. The changes appear in their place, old words struck through and new ones marked; go on talking until it is right, then **Keep it** (one step to undo) or **Go back**. Nothing reaches the text before that.
 
@@ -25,19 +41,29 @@ It uses your own ChatGPT plan, Plus or Pro, within its limits. The first time, t
 
 Each document has a conversation of its own, which goes on when you come back to it, also another day: "as I said about the introduction" works. **Settings** (the sliders at the top) has your account and **Sign out**, the model, from the list that ChatGPT gives for your account, quick or careful answers, the language you speak, the voice that reads to you, and **Start a new conversation**.
 
-By voice: tap **Voice** and speak. "Keep it", "go back", "read it", "mute" and "stop" are for Inkwell itself; the microphone button turns it off at once. The voices are those of your device, and each is heard when you choose it; **More voices** opens Android's own page, where others can be downloaded. One marked "uses the internet" sends the words it reads to its maker.
+To speak, tap **Voice** and review the first-use notice. Each new conversation waits for a new tap. Spoken questions go to OpenAI automatically with the note. "Keep it", "go back", "read it", "mute" and "stop" are for Emdillo itself; the microphone button turns it off at once. The voices are those of your device, and each is heard when you choose it; **More voices** opens Android's own page, where others can be downloaded. One marked "uses the internet" sends the words it reads to its maker.
 
-What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI, under your own account and its settings; Inkwell asks OpenAI not to store the answers. Inkwell makes no other connection, and the page that shows your documents is kept off the network. Inkwell never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your words and ChatGPT's answers are kept there too, for each document, shortened and without the document, and are deleted when you sign out. Speech is turned into text by the device's own speech service, which may be an online one.
+What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI, under your own account and its settings; Emdillo asks OpenAI not to store the answers. Emdillo makes no other connection, and the page that shows your documents is kept off the network. Emdillo never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your words and ChatGPT's answers are kept there too, for each document, shortened and without the document, and are deleted when you sign out. Speech is turned into text by the device's own speech service, which may be an online one.
 
-Keys: Ctrl+S save, Ctrl+E write, Ctrl+F find, Ctrl+Shift+F find in all notes, Ctrl+O open, Ctrl+N new, Ctrl+/ whole Markdown, Ctrl+B and Ctrl+I, Ctrl+Z and Ctrl+Y, Ctrl+K talk, Ctrl+Enter keep, Ctrl+M microphone, Ctrl+P print, Ctrl+\ side panel, Ctrl+plus and minus size, Alt+left and right width, Alt+up and down the note before and after.
+## Keyboard shortcuts
+
+Ctrl+S save, Ctrl+E write, Ctrl+F find, Ctrl+Shift+F find in all notes, Ctrl+O open, Ctrl+N new, Ctrl+/ whole Markdown, Ctrl+B and Ctrl+I, Ctrl+Z and Ctrl+Y, Ctrl+P print, Ctrl+\ side panel, Ctrl+plus and minus size, Alt+left and right width, Alt+up and down the note before and after.
+
+In the full APK, Ctrl+K opens Talk, Ctrl+Enter keeps a revision and Ctrl+M toggles the microphone during voice mode.
 
 ## Build and test
 
-    ANDROID_JAR=/path/to/android-33/android.jar ./build.sh     # makes out/inkwell.apk
+    ANDROID_JAR=/path/to/android-33/android.jar ./build.sh     # makes out/emdillo.apk
+    PLAY=1 ANDROID_JAR=/path/to/android-33/android.jar ./build.sh  # offline out/emdillo.aab and out/emdillo-play.apk
     tests/run.sh OUT [list-of-markdown-files]                   # the core, on a JDK
+    tests/play.sh OUT                                          # offline assets after tests/run.sh
     tests/page.sh OUT t_read.js                                 # the page, in mutool; also t_files.js, t_panel.js, t_diagram.js, t_write.js, t_talk.js, t_fix.js, t_again.js, t_again2.js, t_random.js, t_real.js
 
-`src/` holds the core in plain Java (`Markdown`, `Doc`, `Core`, `Diff`, `Talk`, `Gpt`, `Account`) and the Android layer (`Main`, `Voice`, `Voices`); `assets/` holds the page. The first build makes a signing key in `~/.config/mdink`. Keep a copy of it: Android only installs an update signed with the same key.
+Use Bash, a JDK, AAPT2, zipalign, D8, apksigner, zip and unzip. Set `D8` and `APKSIGNER` to the corresponding JARs outside Termux. Play builds also use Python 3 and a digest-checked Google bundletool 1.18.3. Set `BUNDLETOOL` to the local JAR or allow the script to fetch it. Run the page tests with MuPDF’s `mutool` and an absolute output directory.
+
+`src/` contains the editor and Android layer. The selected `variants/` directory supplies the native integration and privacy notice. The Play build compiles a limited set of Java files and stages the offline page in a temporary directory. It checks the signed bundle, universal APK, manifest, bytecode and packaged assets before replacing any outputs.
+
+A first full APK build can create a signing key. Play builds require an existing `MDINK_KEY` directory (default `~/.config/mdink`) containing `key.p12` and `pass`, with alias `mdink`. Keep a secure backup outside the project. If Play has a separate registered upload key, set `MDINK_UPLOAD_KEY` to its directory using the same structure. See the [release checklist](publication/README.md).
 
 ## Licence
 
