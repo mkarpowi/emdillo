@@ -1,5 +1,8 @@
 package io.github.mkarpowi.mdink;
 
+import java.net.IDN;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -201,7 +204,7 @@ final class Markdown {
             body = b.toString();
         }
         Node doc = parse(body);
-        Html h = new Html(links, p);
+        Html h = new Html(links, p, text.length());
         List<Node> tops = new ArrayList<>();
         for (Node n = doc.getFirstChild(); n != null; n = n.getNext()) tops.add(n);
         h.number(doc);
@@ -299,7 +302,7 @@ final class Markdown {
         for (int i = 1; i < skip - 1; i++) {
             Matcher f = FIELD.matcher(lines[i]);
             if (f.matches()) {
-                key = f.group(1);
+                key = f.group(1).trim();
                 String v = f.group(2).trim();
                 m.put(key, v.equals("|") || v.equals(">") || v.equals("|-") || v.equals(">-") ? "" : unquote(v));
             } else if (key != null && !lines[i].trim().isEmpty() && !lines[i].trim().startsWith("#")) {
@@ -310,7 +313,7 @@ final class Markdown {
         return m;
     }
 
-    private static final Pattern FIELD = Pattern.compile("([\\w.-][\\w .-]*?)\\s*:(|\\s.*)$");
+    private static final Pattern FIELD = Pattern.compile("([\\w.-][\\w .-]*+)\\s*:(|\\s.*)$");
 
     private static String unquote(String v) {
         if (v == null) return "";
@@ -324,7 +327,7 @@ final class Markdown {
     /** One line, such as a title, without a paragraph around it. */
     static String inline(String s) {
         Node doc = PARSER.parse(s.trim().replaceAll("\\s+", " ")), n = doc.getFirstChild();
-        return n instanceof Paragraph && n.getNext() == null ? new Html(Links.NONE, new Page()).children(n) : escape(s);
+        return n instanceof Paragraph && n.getNext() == null ? new Html(Links.NONE, new Page(), s.length()).children(n) : escape(s);
     }
 
     private static final Pattern TITLE = Pattern.compile(" {0,3}#{1,2}\\s+"), UNDERLINE = Pattern.compile("={3,}\\s*");
@@ -365,6 +368,32 @@ final class Markdown {
         Links NONE = new Links() { @Override public String picture(String src) { return null; } };
     }
 
+    private static final Pattern SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:");
+    private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\\\\\u202a-\\u202e\\u2066-\\u2069]");
+    private static boolean address(String s) {
+        return s != null && !s.isEmpty() && s.length() <= 8192 && !s.startsWith("//") && !UNSAFE.matcher(s).find();
+    }
+
+    /** Apply the same rules before rendering a link and before handing it to another app. */
+    static boolean external(String s) {
+        if (!address(s)) return false;
+        try {
+            URI uri = new URI(s);
+            String scheme = uri.getScheme();
+            if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) return uri.isOpaque();
+            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return false;
+            String host = uri.getRawAuthority();
+            if (host == null || host.isEmpty() || host.endsWith(":") || host.indexOf('@') >= 0 || host.indexOf('%') >= 0) return false;
+            if (uri.getHost() == null) {
+                // URI does not recognize Unicode DNS names. Validate their ASCII representation.
+                int port = host.lastIndexOf(':');
+                String dns = port < 0 ? host : host.substring(0, port);
+                uri = new URI("https://" + IDN.toASCII(dns, IDN.USE_STD3_ASCII_RULES) + host.substring(dns.length()));
+            }
+            return uri.getHost() != null && uri.getPort() <= 65535;
+        } catch (URISyntaxException | IllegalArgumentException e) { return false; }
+    }
+
     // ---- HTML
 
     private static final class Html {
@@ -372,7 +401,20 @@ final class Markdown {
         private final Page page;
         private final Map<String, Integer> notes = new LinkedHashMap<>(), slugs = new HashMap<>();
         private int inlineNotes;
-        Html(Links links, Page page) { this.links = links; this.page = page; }
+        private long attributesLeft;
+        Html(Links links, Page page, int length) {
+            this.links = links;
+            this.page = page;
+            // A reference definition can supply its URL and title to many short labels.
+            attributesLeft = (long) length + (1 << 20);
+        }
+
+        private boolean room(String target, String title) {
+            long cost = (long) target.length() + (title == null ? 0 : title.length());
+            if (cost > attributesLeft) return false;
+            attributesLeft -= cost;
+            return true;
+        }
 
         /** Footnotes are numbered as they are met in the text. */
         void number(Node n) {
@@ -493,7 +535,7 @@ final class Markdown {
             if (n instanceof FootnoteReference) {
                 String l = ((FootnoteReference) n).getLabel();
                 String s = slug0(l);
-                return "<sup class=\"fn\"><a href=\"#fn-" + s + "\" id=\"md-fr-" + s + "\">" + (notes.containsKey(l) ? notes.get(l) : l) + "</a></sup>";
+                return "<sup class=\"fn\"><a href=\"#fn-" + s + "\" id=\"md-fr-" + s + "\">" + (notes.containsKey(l) ? notes.get(l) : escape(l)) + "</a></sup>";
             }
             if (n instanceof FootnoteDefinition) {
                 String l = ((FootnoteDefinition) n).getLabel(), s = slug0(l);
@@ -517,18 +559,23 @@ final class Markdown {
 
         String link(String to, String title, String inner) {
             String u = to == null ? "" : to.trim();
-            Matcher m = Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):").matcher(u.replaceAll("[\\x00-\\x20]", ""));
-            if (m.find() && !Arrays.asList("http", "https", "mailto", "tel").contains(m.group(1).toLowerCase(Locale.ROOT))) return inner;
+            if (!address(u) || !room(u, title) || (SCHEME.matcher(u.replace(" ", "")).find() && !external(u))) return inner;
             return "<a href=\"" + escape(u) + "\"" + (title == null || title.isEmpty() ? "" : " title=\"" + escape(title) + "\"") + ">" + inner + "</a>";
         }
 
         String picture(String src, String alt, String title, String more) {
             String u = src == null ? "" : src.trim();
+            if (!room(u, title)) return escape(alt);
             if (u.matches("(?i)data:image/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\\s]+")) return "<img alt=\"" + escape(alt) + "\" src=\"" + u + "\"" + more + ">";
-            boolean web = u.matches("(?i)https?://.*");
-            String here = web || u.matches("(?i)[a-z][a-z0-9+.-]*:.*") ? null : links.picture(u);
+            boolean valid = address(u), web = valid && u.matches("(?i)https?://.*") && external(u);
+            String here = !valid || SCHEME.matcher(u).find() ? null : links.picture(u);
+            if (here != null && !room(here, null)) return escape(alt);
             if (here != null) return "<img alt=\"" + escape(alt) + "\"" + (title == null || title.isEmpty() ? "" : " title=\"" + escape(title) + "\"") + " src=\"" + escape(here) + "\"" + more + ">";
-            String name = alt.isEmpty() ? u.replaceAll("[?#].*", "").replaceAll(".*/", "") : alt;
+            String name = alt;
+            if (name.isEmpty() && valid) {
+                String path = u.replaceFirst("[?#].*", "");
+                name = path.substring(path.lastIndexOf('/') + 1);
+            }
             return web ? "<span class=\"pic\" role=\"link\" data-h=\"" + escape(u) + "\">" + escape(name) + "</span>" : "<span class=\"pic\">" + escape(name) + "</span>";
         }
 
@@ -547,8 +594,8 @@ final class Markdown {
         private static final Set<String> KEEP = new HashSet<>(Arrays.asList(("b strong i em u s del ins mark small sub sup kbd code samp var q cite abbr span br hr p div center blockquote pre h1 h2 h3 h4 h5 h6 "
                 + "ul ol li dl dt dd table thead tbody tfoot tr th td caption figure figcaption details summary a img").split(" ")));
         private static final Set<String> VOID = new HashSet<>(Arrays.asList("br", "hr", "img")), DROP = new HashSet<>(Arrays.asList("script", "style", "template", "title", "textarea", "svg", "math", "iframe", "object", "noscript"));
-        private static final Pattern TAG = Pattern.compile("<!--.*?(?:-->|$)|<(/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>|<[!?][^>]*>", Pattern.DOTALL);
-        private static final Pattern ATTR = Pattern.compile("([a-zA-Z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))");
+        private static final Pattern TAG = Pattern.compile("<!--.*?(?:-->|$)|<(/?)([a-zA-Z][a-zA-Z0-9-]*+)((?:[^<>\"']|\"[^\"]*\"|'[^']*')*+)>|<[!?][^>]*>", Pattern.DOTALL);
+        private static final Pattern ATTR = Pattern.compile("\\s+([a-zA-Z_:][a-zA-Z0-9_:.-]*+)(?:\\s*+=\\s*+(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+)))?");
 
         static String one(String s, Html h) {
             Matcher m = TAG.matcher(s);
@@ -593,7 +640,12 @@ final class Markdown {
         private static String open(String t, String attrs, Html h) {
             Map<String, String> a = new HashMap<>();
             Matcher m = ATTR.matcher(attrs == null ? "" : attrs);
-            while (m.find()) a.put(m.group(1).toLowerCase(Locale.ROOT), unescape(m.group(2) != null ? m.group(2) : m.group(3) != null ? m.group(3) : m.group(4)));
+            // Consume complete attributes. Never find a second attribute inside a name or quoted value.
+            while (m.lookingAt()) {
+                String value = m.group(2) != null ? m.group(2) : m.group(3) != null ? m.group(3) : m.group(4);
+                if (value != null) a.put(m.group(1).toLowerCase(Locale.ROOT), unescape(value));
+                m.region(m.end(), m.regionEnd());
+            }
             String size = "", align = a.get("align");
             for (String k : new String[]{"width", "height"}) if (a.get(k) != null && a.get(k).matches("\\d{1,4}%?")) size += " " + k + "=\"" + a.get(k) + "\"";
             if (t.equals("img")) return h.picture(a.get("src"), a.get("alt") == null ? "" : a.get("alt"), a.get("title"), size);

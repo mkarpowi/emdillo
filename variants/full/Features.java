@@ -46,9 +46,10 @@ public class Features {
             if (core.get("talk.anew").matches("[0-9a-f]{32}")) gpt.fresh(core.get("talk.anew"));  // asked for in 0.2.2, and not done yet
             core.set("talk.anew", "");
             away = Executors.newSingleThreadExecutor(); asks = Executors.newSingleThreadExecutor();
-            if (!account.ready()) for (String k : new String[]{"code", "with", "agent", "models"}) core.set("talk." + k, "");  // some are of older versions
+            if (!core.get("talk.models").isEmpty()) { core.set("talk.models", ""); core.flush(); }
+            if (!account.ready()) for (String k : new String[]{"code", "with", "agent"}) core.set("talk." + k, "");
         }
-        voice = new Voice(app, OUT, core);
+        voice = new Voice(app, OUT, core, account);
     }
 
     WebView view() { return new Page(app); }
@@ -74,7 +75,10 @@ public class Features {
             try {
                 final Uri u = Uri.parse(account.begin(other, new Account.After() {
                     @Override public void coming() { OUT.event("account", Json.of("coming", true)); }
-                    @Override public void in(String email) { if (other) gpt.forget(); OUT.event("account", Json.of("in", true, "email", email)); shut(); names(); }
+                    @Override public void in(String email) {
+                        if (other) { gpt.forget(); core.set("talk.with", ""); core.flush(); }
+                        OUT.event("account", Json.of("in", true, "email", email)); shut(); names();
+                    }
                     @Override public void not(String why) { OUT.event("account", Json.of("why", why)); shut(); }
                 }));
                 hand.post(new Runnable() { @Override public void run() {
@@ -107,7 +111,7 @@ public class Features {
                 told = account.leave(new Runnable() { @Override public void run() {
                     gpt.stop();  // also what was asked in the meantime
                     gpt.forget();
-                    core.set("talk.models", "");
+                    core.set("talk.with", ""); core.flush();
                     OUT.event("models", "null");
                 } });
             } catch (IOException e) { trouble("Sign-out failed"); }
@@ -116,11 +120,12 @@ public class Features {
     }
 
     /** Which models there are for this account. */
+    String cachedModels() { return gpt.cachedModels(); }
+
     private static void names() {
         if (account.ready()) asks.execute(new Runnable() { @Override public void run() {
             try {
-                core.set("talk.models", gpt.models());
-                if (!account.ready()) core.set("talk.models", "");  // signed out while the answer was on its way
+                gpt.models();
                 OUT.event("models", "null");
             } catch (IOException | RuntimeException e) { /* then those that are known */ }
         } });
@@ -140,7 +145,10 @@ public class Features {
     @JavascriptInterface public void signIn(boolean other) { startSignIn(other); }
     @JavascriptInterface public void signOut() { startSignOut(); }
     @JavascriptInterface public boolean ears() { return voice.can(); }
-    @JavascriptInterface public void listen(final String lang, final int n) { hand.post(new Runnable() { @Override public void run() { voice.listen(lang, n); } }); }
+    @JavascriptInterface public void listen(final String lang, final int n) {
+        final String session = account.history();
+        hand.post(new Runnable() { @Override public void run() { if (app == now) voice.listen(lang, n, session); } });
+    }
     @JavascriptInterface public void deaf() { hand.post(new Runnable() { @Override public void run() { voice.deaf(); } }); }
     @JavascriptInterface public void speak(final String text, final String lang, final int n) { hand.post(new Runnable() { @Override public void run() { voice.speak(text, lang, n); } }); }
     @JavascriptInterface public void voices(final String lang) { hand.post(new Runnable() { @Override public void run() { voice.voices(lang); } }); }

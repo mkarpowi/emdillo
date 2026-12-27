@@ -51,7 +51,7 @@ final class Account {
     long patience = 60000;  // while Emdillo is behind the browser, Android may keep it off the network
     private final File file;
     private final Map<String, String> kept = new HashMap<>();  // host, client, sub, email, id, access, until, refresh
-    private boolean renewalPending; // a rotated key has replaced the one on disk
+    private boolean renewalPending; // a rotated key or new history scope still needs to be saved
     private ServerSocket door;
     private int era, tries;  // which sign-in the keys belong to, and which attempt at one is the last: what comes late from an earlier one is thrown away
     private volatile Map<String, Object> signs;  // the keys that OpenAI signs with, fetched while the user is in the browser
@@ -59,13 +59,36 @@ final class Account {
 
     Account(File file, String auth, String api) {
         this.file = file; this.auth = auth; this.api = api;
+        File abandoned = new File(file.getPath() + ".new");
+        if (abandoned.isFile()) abandoned.delete();  // an interrupted save is not a second store of credentials
         try (InputStream i = new FileInputStream(file)) { for (Map.Entry<String, Object> e : Json.read(new String(all(i), StandardCharsets.UTF_8)).entrySet()) kept.put(e.getKey(), String.valueOf(e.getValue())); }
         catch (IOException | RuntimeException e) { /* nobody has signed in yet */ }
+        // Old summaries have no verifiable owner. Keep the sign-in and start a fresh
+        // history, persisting its ID on the worker before the first authenticated request.
+        if (ready() && !get("sub").isEmpty() && get("history").isEmpty()) {
+            kept.put("history", UUID.randomUUID().toString());
+            renewalPending = true;
+        }
     }
 
     private synchronized String get(String k) { String v = kept.get(k); return v == null ? "" : v; }
 
     boolean ready() { return !get("refresh").isEmpty(); }
+
+    /** Local conversation scope. Refresh and same-user reauthorization keep it. */
+    synchronized String history() { return ready() ? get("history") : ""; }
+
+    synchronized void require(String owner) throws Gone {
+        if (owner.isEmpty() || !owner.equals(history())) throw new Gone("The account changed. Ask again");
+    }
+
+    /** Do not retry a question under credentials from a different sign-in. */
+    String key(String refused, String owner) throws IOException {
+        require(owner);
+        String token = key(refused);
+        require(owner);
+        return token;
+    }
 
     /** Who is signed in, or was the last time. */
     String email() { return get("email"); }
@@ -119,6 +142,7 @@ final class Account {
                     if (!late) {
                         Map<String, String> next = new HashMap<>();
                         next.put("host", get("host")); next.put("client", c); next.put("sub", String.valueOf(who.get("sub"))); next.put("email", who.get("email") instanceof String ? (String) who.get("email") : ""); next.put("id", String.valueOf(m.get("id_token")));
+                        next.put("history", client.isEmpty() || get("history").isEmpty() ? UUID.randomUUID().toString() : get("history"));
                         take(m, next, false);
                         era++;
                     }
@@ -202,29 +226,45 @@ final class Account {
 
     private static Map<String, String> form(String s) throws IOException {
         Map<String, String> m = new HashMap<>();
-        for (String x : s.split("&")) { int i = x.indexOf('='); if (i > 0) m.put(URLDecoder.decode(x.substring(0, i), "UTF-8"), URLDecoder.decode(x.substring(i + 1), "UTF-8")); }
+        for (String x : s.split("&")) {
+            int i = x.indexOf('=');
+            if (i <= 0) continue;
+            String name = URLDecoder.decode(x.substring(0, i), "UTF-8");
+            if (m.put(name, URLDecoder.decode(x.substring(i + 1), "UTF-8")) != null) return new HashMap<>();
+        }
         return m;
     }
 
     /** Is this really from OpenAI, for Emdillo, and the answer to this very question? */
     private Map<String, Object> check(String token, String client, String nonce) throws IOException {
         IOException no = new IOException("The answer from ChatGPT could not be trusted, so nothing has changed. Try again");
-        String[] p = token.split("\\.");
+        String[] p = token.split("\\.", -1);
         if (p.length != 3) throw no;
         try {
             Map<String, Object> head = Json.read(new String(Base64.getUrlDecoder().decode(p[0]), StandardCharsets.UTF_8)), m = Json.read(new String(Base64.getUrlDecoder().decode(p[1]), StandardCharsets.UTF_8));
             boolean good = false;
-            if ("RS256".equals(head.get("alg"))) for (Object k : known(head.get("kid"))) {
+            if (!"RS256".equals(head.get("alg")) || head.containsKey("crit")) throw no;
+            for (Object k : known(head.get("kid"))) {
                 Map<?, ?> key = (Map<?, ?>) k;
-                if (good || !"RSA".equals(key.get("kty")) || head.get("kid") != null && !head.get("kid").equals(key.get("kid"))) continue;
+                if (!"RSA".equals(key.get("kty")) || head.get("kid") != null && !head.get("kid").equals(key.get("kid"))
+                        || key.containsKey("use") && !"sig".equals(key.get("use"))
+                        || key.containsKey("alg") && !"RS256".equals(key.get("alg"))) continue;
                 Signature s = Signature.getInstance("SHA256withRSA");
                 s.initVerify(KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(number(key.get("n")), number(key.get("e")))));
                 s.update((p[0] + "." + p[1]).getBytes(StandardCharsets.US_ASCII));
-                good = s.verify(Base64.getUrlDecoder().decode(p[2]));
+                if (s.verify(Base64.getUrlDecoder().decode(p[2]))) { good = true; break; }
             }
-            Object aud = m.get("aud");
-            if (!good || !auth.equals(m.get("iss")) || !(client.equals(aud) || aud instanceof List && ((List<?>) aud).contains(client)) || !nonce.equals(m.get("nonce")) || !(m.get("sub") instanceof String)
-                    || (Double) m.get("exp") * 1000 < System.currentTimeMillis() - 300000) throw no;
+            // This client has no additional trusted audiences. Honor the authorized party
+            // and the issuer's validity window with the same five-minute clock tolerance.
+            Object aud = m.get("aud"), subject = m.get("sub");
+            long now = System.currentTimeMillis() / 1000;
+            if (!good || !auth.equals(m.get("iss")) || !nonce.equals(m.get("nonce"))
+                    || !(subject instanceof String) || ((String) subject).trim().isEmpty()
+                    || !(client.equals(aud) || java.util.Collections.singletonList(client).equals(aud))
+                    || m.containsKey("azp") && !client.equals(m.get("azp"))
+                    || !(m.get("exp") instanceof Double) || (Double) m.get("exp") <= now - 300) throw no;
+            for (String date : new String[]{"nbf", "iat"})
+                if (m.containsKey(date) && (!(m.get(date) instanceof Double) || (Double) m.get(date) > now + 300)) throw no;
             return m;
         } catch (GeneralSecurityException | RuntimeException e) { throw no; }
     }
@@ -296,7 +336,7 @@ final class Account {
 
     /** Tells OpenAI that a key is not needed any more. */
     private boolean drop(String refresh, String client) {
-        try { post("/api/accounts/oauth/revoke", "token", refresh, "token_type_hint", "refresh_token", "client_id", client); return true; } catch (IOException e) { return false; }  // the user can do it there
+        try { post("/api/accounts/oauth/revoke", "token", refresh, "token_type_hint", "refresh_token", "client_id", client); return true; } catch (IOException | RuntimeException e) { return false; }  // the user can do it there
     }
 
     /** Signs out, on this device at once and then at OpenAI, which may take a while. here: what is to be done in between. False: OpenAI could not be told. */
@@ -304,7 +344,7 @@ final class Account {
         String r, c;
         IOException bad = null;
         cancel();
-        synchronized (this) { r = get("refresh"); c = get("client"); try { out(); } catch (IOException e) { bad = e; } }
+        synchronized (this) { r = get("refresh"); c = get("client"); kept.remove("history"); try { out(); } catch (IOException e) { bad = e; } }
         here.run();
         boolean told = r.isEmpty() || drop(r, c);
         if (bad != null) throw bad;

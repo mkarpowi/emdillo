@@ -19,7 +19,7 @@ function say(text,acts,stay){
  if(!stay)sayT=W.setTimeout(function(){s.hidden=true},acts?9000:4000)}
 
 // ---- formulas and code are set when they come near the screen
-var MATH_CHARS=1024*1024,DRAWING_CHARS=4*1024*1024;
+var MATH_CHARS=1024*1024,DRAWING_CHARS=4*1024*1024,MAX_TEX=16*1024,MAX_CODE=128*1024;
 function load(src,then,fail){var s=D.createElement('script');s.src=src;s.onload=then;s.onerror=fail;D.head.appendChild(s)}
 function need(what){ // 0 not asked for, 1 on its way, 2 here, 3 not to be had
  if(need[what])return need[what]===2;need[what]=1;
@@ -31,16 +31,20 @@ function need(what){ // 0 not asked for, 1 on its way, 2 here, 3 not to be had
  else load('/highlight.min.js',here,none);
  return false}
 function tex(s,d){
+ // The source is always readable, including when a renderer declines a large block.
+ if(s.length>MAX_TEX)return make('span','bad',s).outerHTML;
  var k=(d?'d:':'i:')+s,h,n;if(mathSeen[k])return mathSeen[k];
- try{h=W.katex.renderToString(s,{displayMode:d,strict:false,trust:false,throwOnError:true,output:'htmlAndMathml',maxExpand:500});
+ try{h=W.katex.renderToString(s,{displayMode:d,strict:false,trust:false,throwOnError:true,output:'htmlAndMathml',maxExpand:500,maxSize:64});
+  if(h.length>MATH_CHARS)return make('span','bad',s).outerHTML;
   // The live preview can create a new formula on every keystroke. Bound both source and output.
   n=k.length+h.length;if(n<=MATH_CHARS){if(mathChars+n>MATH_CHARS){mathSeen={};mathChars=0}mathChars+=n;mathSeen[k]=h}return h}
- catch(e){var b=make('span','bad',s);b.title=String(e.message||e);return b.outerHTML||s}}
+ catch(e){var b=make('span','bad',s);b.title=String(e.message||e);return b.outerHTML}}
 function set(e){
  if(e.classList.contains('k'))return;
  if(e.classList.contains('tx')){if(!need('math'))return;e.innerHTML=tex(e.textContent,e.classList.contains('d'))}
  else if(e.getAttribute('data-lang')==='mermaid'){if(!need('dia'))return;figure(e)}
- else{if(!need('code'))return;var c=e.firstChild,l=e.getAttribute('data-lang');if(W.hljs.getLanguage(l))c.innerHTML=W.hljs.highlight(c.textContent,{language:l,ignoreIllegals:true}).value}
+ else{if(!need('code'))return;var c=e.firstChild,l=e.getAttribute('data-lang'),s=c.textContent,h;
+  if(s.length<=MAX_CODE)try{if(W.hljs.getLanguage(l)){h=W.hljs.highlight(s,{language:l,ignoreIllegals:true}).value;if(h.length<=DRAWING_CHARS)c.innerHTML=h}}catch(ignore){/* keep plain code */}}
  e.classList.add('k')}
 if(W.IntersectionObserver)watch=new W.IntersectionObserver(function(l){each(l,function(x){if(x.isIntersecting){watch.unobserve(x.target);set(x.target)}})},{rootMargin:'1400px 0px'});
 function near(e){if(watch)watch.observe(e);else set(e)}
@@ -142,7 +146,7 @@ on2('h-about',function(){var n=$('notices');n.hidden=!n.hidden;if(!n.hidden&&!n.
 function home(){
  var o=$('old');if(talk)end(false,true);doc=null;ed=null;clearPage();write(false);find(false);P.hidden=$('end').hidden=true;$('end').innerHTML='';$('home').hidden=false;flag('open',false);bar();old(o);shelf();if(has('dock'))side()}
 function old(o){o.innerHTML='';each(call('recent')||[],function(r){var b=make('button',doc&&r[0]===doc.id?'on':'');b.appendChild(r[2]?rich('span',r[2]):make('span','',r[1]));if(r[2])b.appendChild(make('small','',r[1]));b.addEventListener('click',function(){go(r[0])});o.appendChild(b)});return o.firstChild}
-function shelf(){var b=$('h-in'),n=list&&list.files.length;b.hidden=!n;if(n)b.textContent=list.name}
+function shelf(){var b=$('h-in'),n=list&&list.files.length;b.hidden=!n;b.textContent=n?list.name:''}
 
 // ---- writing
 function write(yes){if(talk||!leave())return;writing=!!yes&&!!doc&&!doc.foreign;flag('write',writing);$('pen').setAttribute('aria-pressed',writing);if(writing&&!doc.blocks.length)open(-1,-1,'p',0,true)}
@@ -241,6 +245,7 @@ P.addEventListener('click',function(ev){
  if(!e.b)return;m=aim(e,ev.clientX,ev.clientY);h=shut1(e.b[1]);if(h<0)return;b=doc.blocks[find1(h)];
  if(b)open(b[1],b[2],b[3],m)});
 function link(h){
+ if(!h)return;
  var e;if(h.charAt(0)==='#'){try{h=decodeURIComponent(h)}catch(x){}e=D.getElementById('md-'+h.slice(1))||D.getElementById('md-'+h.slice(1).toLowerCase());if(e){e.scrollIntoView();W.scrollBy(0,-64)}else say('That place is not in this file');return}
  if(/^(https?:|mailto:|tel:)/i.test(h)){App.go(h);return}
  if(leave()&&!App.follow(h))say(doc.path?'That file is not in this folder':'To follow links to other files, open their folder first',doc.path?null:[['Open folder',function(){App.pickFolder()}]])}
@@ -622,12 +627,20 @@ W.on=function(what,x){
  else if(what==='home')home();
  else if(what==='night')colours();
  else if(what==='files'){var n=list&&list.files.length,r=doc&&call('around');list=call('files');reading=false;shelf();
+  if(!list.name){stopSearch();$('q').value='';shutBox()}
   if(r){if(!ed&&(r.path!==doc.path||n!==list.files.length))show(false);else{doc.path=r.path;doc.prev=r.prev;doc.next=r.next;ends()}}
   if(shown1()&&tab==='files')side()}
  else if(what==='found'){if(x.n===seeking&&found){found.l=found.l.concat(x.l);found.done=x.done;if(tab==='files'&&shown1())side()}}
  else if(what==='made'){if(x.slice(-1)==='/'){fold(x,true);for(x=dir1(x);x;x=dir1(x))fold(x,true)}else if(!has('dock'))panel(false)}
  else if(what==='renamed'){if($('q').value)seek();if(doc&&!ed)draw(call('page',false));else if(doc)bar()}
- else if(what==='deleted'){if($('q').value&&!x[2])seek();say(x[2]?x[1]+' could not be brought back: '+x[2]:'Deleted '+x[1],[['Bring it back',function(){if(leave())App.restore(x[0])}]],true)}
+ else if(what==='deleted'){
+  if($('q').value&&!x[2])seek();
+  var notice=x[2]?x[1]+' could not be brought back: '+x[2]:'Deleted '+x[1],
+      retry=[[x[3]?'Try original folder':'Bring it back',function(){if(leave())App.restore(x[0])}]];
+  if(x[3]){
+   notice+=' Restore to the current folder “'+x[4]+'” instead?';
+   retry.push(['Restore here',function(){if(leave())App.restoreHere(x[0],x[3])}])}
+  say(notice,retry,true)}
  else if(what==='saved'){list=call('files');if(shown1()&&tab==='files')side();if(ed)sync();if(ed&&ed.bad)return;if(doc&&!ed)draw(call('page',false));else if(doc){var a=call('around');if(!a||a.turn!==doc.turn)return;doc.dirty=a.dirty;bar()}say('Saved')}
  else if(what==='conflict'){if(doc)ask('This file was changed by something else.',[['Keep mine',function(){if(leave())App.save(doc.turn,true)}],['Take the other',function(){ed=null;flag('open',false);App.reload(doc.turn)}],['Save mine as a copy',function(){if(leave())App.create(doc.turn,doc.name)}]])}
  else if(what==='copy'){if(doc)ask('This file cannot be written to. Your changes are kept inside Emdillo.',[['Save a copy',function(){if(leave())App.create(doc.turn,x)}]])}

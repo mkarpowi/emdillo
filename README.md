@@ -19,7 +19,7 @@ These [interface previews](publication/art/README.md) use the offline editor in 
 
 Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account, sign out in the full edition before installing the offline edition.
 
-[Build and test](#build-and-test) · [Review of 0.4.4](publication/review.md)
+[Download Emdillo 0.4.5 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.4.5/emdillo-0.4.5.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.4.5) · [Security review](publication/android-security.md) · [Build and test](#build-and-test)
 
 ## Reading and writing
 
@@ -34,6 +34,8 @@ Both editions share the same Android package. Installing one replaces the other.
 - Files that are not UTF-8 can be read but not changed.
 
 ## Talk in the full APK
+
+**Upgrading from 0.4.4 or earlier?** Your notes, drafts and sign-in stay in place. Talk starts fresh because older conversation summaries cannot be tied to a specific account.
 
 Mark a passage and tap **Talk**, or tap the speech bubble for the whole file. Say what should change, or just ask. While you talk, highlight any words, also new ones, and what you say next is about those. The changes appear in their place, old words struck through and new ones marked; go on talking until it is right, then **Keep it** (one step to undo) or **Go back**. Nothing reaches the text before that.
 

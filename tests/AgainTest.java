@@ -67,7 +67,23 @@ public class AgainTest {
         // 4 and 8: bringing back
         c = fresh(); disk.put("n/sub/n.md", "words\n"); disk.f.put("m/sub", null); c.folder(Phone.tree("n"), "n"); all(); c.remove(Phone.in("n", "n/sub/n.md")); key = all().replaceAll("(?s).*deleted \\[\"(\\d+)\".*", "$1"); disk.full = true; c.restore(key); String s = all(); ok("no room to bring it back: it says so, and can be asked again", s.contains("deleted [\"" + key + "\",\"n.md\",\"no space left\"]") && !s.contains("problem") && !disk.f.containsKey("n/sub/n.md"), s + disk.f); disk.full = false;
         c.folder(Phone.tree("m"), "m"); all(); c.restore(key); s = all(); ok("back where it was, though another folder is open", "words\n".equals(disk.f.get("n/sub/n.md")) && !disk.f.containsKey("m/sub/n.md") && c.id().equals(Phone.in("n", "n/sub/n.md")) && c.page().contains("\"path\":\"\""), disk.f + s); c.restore(key); s = all(); ok("only once", s.startsWith("problem") && !s.contains("deleted"), s);
-        c = fresh(); disk.put("n/n.md", "words\n"); c.folder(Phone.tree("n"), "n"); all(); c.remove(two); key = all().replaceAll("(?s).*deleted \\[\"(\\d+)\".*", "$1"); disk.shut.add("n"); c.folder(Phone.tree("m"), "m"); c.restore(key); ok("its folder is gone: into the open one", "words\n".equals(disk.f.get("m/n.md")) && c.files().contains("\"n.md\""), disk.f);
+        c = fresh(); disk.put("n/sub/n.md", "words\n"); c.folder(Phone.tree("n"), "n"); all();
+        c.remove(Phone.in("n", "n/sub/n.md")); key = all().replaceAll("(?s).*deleted \\[\"(\\d+)\".*", "$1");
+        disk.shut.add("n"); c.folder(Phone.tree("m"), "m"); all();
+        c.restoreHere(key, Phone.tree("m"));
+        ok("an alternate restore requires an offer", all().contains("problem") && !disk.f.containsKey("m/n.md"), disk.f);
+        c.restore(key); s = all();
+        ok("a missing original folder leaves the copy private and offers the selected destination",
+                s.contains("deleted [\"" + key + "\",\"n.md\",") && s.endsWith(",\"" + Phone.tree("m") + "\",\"m\"]")
+                && new File(dir, "deleted/" + key).exists() && !disk.f.containsKey("m/n.md") && !disk.f.containsKey("m/sub/n.md"), s);
+        c.restoreHere("9" + key, Phone.tree("m")); c.restoreHere(key, Phone.tree("q"));
+        ok("the choice is bound to the exact backup and tree", !disk.f.containsKey("m/n.md") && !disk.f.containsKey("q/n.md"), disk.f);
+        c.folder(Phone.tree("q"), "q"); c.folder(Phone.tree("m"), "m"); all(); c.restoreHere(key, Phone.tree("m"));
+        ok("switching away and back invalidates the old choice", all().contains("problem") && !disk.f.containsKey("m/n.md"), disk.f);
+        c.restore(key); c.restoreHere(key, Phone.tree("m"));
+        ok("explicit confirmation restores to the chosen root only",
+                "words\n".equals(disk.f.get("m/n.md")) && !disk.f.containsKey("m/sub/n.md") && c.files().contains("\"n.md\"")
+                && !new File(dir, "deleted/" + key).exists(), disk.f);
         c = fresh(); c.folder(Phone.tree("n"), "n"); Files.write(new File(dir, "deleted/77").toPath(), "old\n".getBytes()); Files.write(new File(dir, "deleted/77.name").toPath(), "sub/o.md".getBytes()); c.restore("77"); ok("one that an older version has deleted", "old\n".equals(disk.f.get("n/sub/o.md")), disk.f);
         // 6: lines that end in a lone CR
         Doc d = new Doc("# T\r\rFirst.\r\rLast.\r".getBytes()); int at = d.insert(2, "New."); ok("a new paragraph in a file of an old Mac", d.text().equals("# T\r\rFirst.\r\rNew.\r\rLast.\r") && d.source(at, at).equals("New."), d.text()); Random k0 = new Random(8); String[] bit = {"a", "b", "", "c"}, end = {"\r", "\n", "\r\n"}; String broke = "";

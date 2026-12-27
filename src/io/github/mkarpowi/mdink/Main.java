@@ -7,6 +7,7 @@ import android.app.ApplicationExitInfo;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ClipDescription;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -24,6 +25,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PersistableBundle;
 import android.os.Process;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
@@ -95,6 +97,8 @@ public final class Main extends Activity {
             v.setPadding(i.left, i.top, i.right, i.bottom);
             return WindowInsets.CONSUMED;
         } });
+        // A task snapshot can contain the open note or a private conversation.
+        setRecentsScreenshotEnabled(false);
         web = bridge.view();
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -121,10 +125,11 @@ public final class Main extends Activity {
 
         Intent i = getIntent();
         boolean again = old != null || (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-        Uri u = given(i);
         String last = core.get("last"), was = old == null ? "" : old.getString("document", "");
-        if (!first && core.has() && (again || u == null)) tell("opened", "null");
+        Uri u = again && (!was.isEmpty() || !last.isEmpty() || core.has()) ? null : given(i);
+        if (!first && core.has() && (again || u == null || Uri.EMPTY.equals(u))) tell("opened", "null");
         else if (first && !was.isEmpty()) core.open(was, true);  // Android had closed Emdillo to make room: the same document again, also one from another app, which is not the last of the recent ones
+        else if (Uri.EMPTY.equals(u)) tell("home", "null");
         else if (u != null && (!again || last.isEmpty())) open(u, i.getFlags(), again);
         else if (!last.isEmpty()) core.open(last, true);
         else tell("home", "null");
@@ -150,34 +155,55 @@ public final class Main extends Activity {
 
     private String health() {
         PackageInfo v = WebView.getCurrentWebViewPackage();
-        StringBuilder b = new StringBuilder("Emdillo 0.4.4 on Android " + Build.VERSION.RELEASE + ", " + Build.MODEL + ", WebView " + (v == null ? "none" : v.versionName) + "\n");
+        StringBuilder b = new StringBuilder("Emdillo 0.4.5 on Android " + Build.VERSION.RELEASE + ", " + Build.MODEL + ", WebView " + (v == null ? "none" : v.versionName) + "\n");
         synchronized (TROUBLE) { for (String t : TROUBLE) b.append("- ").append(t).append('\n'); }
         for (ApplicationExitInfo x : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(getPackageName(), 0, 5))
-            if (x.getReason() == ApplicationExitInfo.REASON_ANR || x.getReason() == ApplicationExitInfo.REASON_CRASH || x.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) b.append("- ").append(new java.util.Date(x.getTimestamp())).append(": ").append(x.getDescription()).append('\n');
+            if (x.getReason() == ApplicationExitInfo.REASON_ANR || x.getReason() == ApplicationExitInfo.REASON_CRASH || x.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) b.append("- ").append(new java.util.Date(x.getTimestamp())).append(": ").append(x.getReason() == ApplicationExitInfo.REASON_ANR ? "not responding" : "crash").append('\n');
         return b.toString();
     }
 
-    /** The document that another app hands over, if any. */
-    private static Uri given(Intent i) {
+    /** Null for an ordinary launch, Uri.EMPTY for a rejected handoff. */
+    private Uri given(Intent i) {
         try {
             String a = i.getAction();
-            Uri u = Intent.ACTION_VIEW.equals(a) || Intent.ACTION_EDIT.equals(a) ? i.getData() : Intent.ACTION_SEND.equals(a) ? i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : null;
-            return content(u) ? u : null;
-        } catch (RuntimeException e) { return null; } // malformed extras from another application
+            Uri u;
+            if (Intent.ACTION_SEND.equals(a)) u = i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            else if (Intent.ACTION_VIEW.equals(a) || Intent.ACTION_EDIT.equals(a)) {
+                u = i.getData();
+                if (u != null && "mdink".equals(u.getScheme())) return null;  // sign-in return
+            } else return null;
+            return granted(u, i.getFlags(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException e) {
+            tell("problem", Json.quote("This note could not be opened. Try choosing it in the file picker."));
+            return Uri.EMPTY;
+        }
     }
 
-    private static boolean content(Uri u) {
-        return u != null && "content".equals(u.getScheme()) && u.getAuthority() != null && !u.getAuthority().isEmpty();
+    // Reparse external Uri objects and use the exact same representation for grants and I/O.
+    private static Uri content(String id) {
+        if (!Access.content(id)) throw new IllegalArgumentException("Invalid document address");
+        return Uri.parse(id);
+    }
+
+    private Uri granted(Uri input, int flags, int required) {
+        if (input == null) throw new IllegalArgumentException();
+        Uri u = content(input.toString());
+        if ((flags & required) != required) throw new SecurityException();
+        for (int grant : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION, Intent.FLAG_GRANT_WRITE_URI_PERMISSION})
+            if ((required & grant) != 0 && checkUriPermission(u, Process.myPid(), Process.myUid(), grant) != PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException();
+        return u;
     }
 
     private void open(Uri u, int flags, boolean quiet) {
-        keep(u, flags & RW);
+        keep(u, flags);
         core.open(u.toString(), quiet);
     }
 
     /** Asks Android to remember the permission, so that the file opens again another day. Not every app offers it. */
     private void keep(Uri u, int flags) {
-        for (int f : new int[]{flags, flags & Intent.FLAG_GRANT_READ_URI_PERMISSION}) {
+        if ((flags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0) return;
+        for (int f : new int[]{flags & RW, flags & Intent.FLAG_GRANT_READ_URI_PERMISSION}) {
             if (f == 0) continue;
             try { getContentResolver().takePersistableUriPermission(u, f); return; } catch (SecurityException | IllegalArgumentException e) { /* for now only */ }
         }
@@ -186,6 +212,7 @@ public final class Main extends Activity {
     @Override protected void onNewIntent(final Intent i) {
         super.onNewIntent(i);
         final Uri u = given(i);
+        if (Uri.EMPTY.equals(u)) return;
         if (u != null) leaving(new Runnable() { @Override public void run() { setIntent(i); open(u, i.getFlags(), false); } });
         else setIntent(i);
     }
@@ -282,26 +309,30 @@ public final class Main extends Activity {
 
     private Intent near(Intent i) {
         String f = core.get("folder");
-        if (!f.isEmpty()) try { Uri t = Uri.parse(f); i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t))); } catch (IllegalArgumentException e) { /* wherever it opens */ }
+        if (!f.isEmpty()) try { Uri t = content(f); i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t))); } catch (IllegalArgumentException e) { /* wherever it opens */ }
         return i;
     }
 
     @Override protected void onActivityResult(int what, int result, Intent data) {
         if (bridge.returned(what)) return;
-        Uri u = result == RESULT_OK && data != null ? data.getData() : null;
+        if (what != FILE && what != MAKE && what != FOLDER) return;
         String from = making;
         if (what == MAKE) {
             making = null;
             if (from == null) return;
         }
-        if (u == null) return;
-        if (!content(u) || (what == FOLDER && !DocumentsContract.isTreeUri(u))) {
-            tell("problem", Json.quote("The picker did not return a usable document or folder."));
+        if (result != RESULT_OK || data == null) return;
+        Uri u;
+        try {
+            u = granted(data.getData(), data.getFlags(), what == MAKE ? RW : Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (what == FOLDER && !DocumentsContract.isTreeUri(u)) throw new IllegalArgumentException();
+        } catch (RuntimeException e) {
+            tell("problem", Json.quote("The picker did not grant access to a usable document or folder."));
             return;
         }
-        keep(u, data.getFlags() & RW);
+        keep(u, data.getFlags());
         if (what == FILE) core.open(u.toString());
-        else if (what == MAKE) { if (from.isEmpty()) core.fresh(u.toString()); else core.saveAs(u.toString(), from); }
+        else if (what == MAKE) core.createFromPicker(u.toString(), from);
         else if (what == FOLDER) {
             walked = System.currentTimeMillis();
             core.folder(u.toString(), null);
@@ -323,23 +354,29 @@ public final class Main extends Activity {
         @JavascriptInterface public void rename(String id, String name) { core.rename(id, name); }
         @JavascriptInterface public void remove(String id) { core.remove(id); }
         @JavascriptInterface public void restore(String key) { core.restore(key); }
+        @JavascriptInterface public void restoreHere(String key, String tree) { core.restoreHere(key, tree); }
         @JavascriptInterface public void search(String words, int n) { core.search(words, n); }
         @JavascriptInterface public String source(int turn, int a, int z) { return core.source(turn, a, z); }
         @JavascriptInterface public String edit(int n, int a, int z, String old, String text) { return core.edit(n, a, z, old, text); }
         @JavascriptInterface public String insert(int n, int after, String text) { return core.insert(n, after, text); }
         @JavascriptInterface public String tick(int n, int line) { return core.tick(n, line); }
         @JavascriptInterface public String step(int n, boolean back) { return core.step(n, back); }
-        @JavascriptInterface public String get(String k) { return core.get(k); }
+        @JavascriptInterface public String get(String k) {
+            if (!Access.readable(k)) return "";
+            if ("talk.models".equals(k)) return cachedModels();
+            String value = core.get(k);
+            return "folder".equals(k) && !value.isEmpty() ? "1" : value;
+        }
         @JavascriptInterface public void set(String k, String v) {
-            if (k == null || v == null || !k.matches("tree|theme|face|order|pin|dock|size\\.(compact|sideways|medium|expanded)|talk\\.(answers|hello|mute|off|tongue|voice|voiceNotice|with|read\\.[a-z]{2,3})")) return;
+            if (!Access.setting(k) || v == null) return;
             if (v.length() > ("tree".equals(k) ? 2 << 20 : 4096)) return;
             core.set(k, v); core.flush();
         }
         @JavascriptInterface public void seen(int line) { core.seen(line); }
-        @JavascriptInterface public void open(String id) { core.open(id); }
+        @JavascriptInterface public void open(String id) { core.openListed(id); }
         @JavascriptInterface public void save(int turn, boolean sure) { core.save(turn, sure); }
         @JavascriptInterface public void reload(int turn) { core.reload(turn); }
-        @JavascriptInterface public boolean follow(String href) { return core.follow(href); }
+        @JavascriptInterface public boolean follow(String href) { return href != null && href.length() <= 65536 && core.follow(href); }
         @JavascriptInterface public boolean night() { return Main.this.night(); }
         @JavascriptInterface public void oops(String what) { trouble("Page error"); }
 
@@ -353,7 +390,22 @@ public final class Main extends Activity {
             } catch (IOException e) { OUT.event("problem", Json.quote("The privacy policy could not be opened.")); }
         }
 
-        @JavascriptInterface public void copy(final String text) { hand.post(new Runnable() { @Override public void run() { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Emdillo", text)); } }); }
+        @JavascriptInterface public void copy(final String text) {
+            if (text == null) return;
+            hand.post(new Runnable() { @Override public void run() {
+                if (web == null || now != Main.this) return;
+                // Leave room for other transactions in Android's shared Binder buffer.
+                if (text.length() <= 256 * 1024) try {
+                    ClipData clip = ClipData.newPlainText("Emdillo", text);
+                    PersistableBundle extras = new PersistableBundle();
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                    getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+                    return;
+                } catch (RuntimeException e) { /* unavailable or over the device limit */ }
+                tell("problem", Json.quote("The clipboard could not take this text. Save a copy or select less text."));
+            } });
+        }
 
         @JavascriptInterface public String notices() {
             try (InputStream i = getAssets().open("notices.txt")) { return health() + "\n" + new String(i.readAllBytes(), StandardCharsets.UTF_8); } catch (IOException e) { return health(); }
@@ -368,7 +420,10 @@ public final class Main extends Activity {
             } });
         }
 
-        @JavascriptInterface public void look(final String colour, final boolean dark) { hand.post(new Runnable() { @Override public void run() { Main.this.look(colour, dark); } }); }
+        @JavascriptInterface public void look(final String colour, final boolean dark) {
+            if (colour == null || !colour.matches("#[0-9a-fA-F]{6}")) return;
+            hand.post(new Runnable() { @Override public void run() { if (web != null) Main.this.look(colour, dark); } });
+        }
 
         @JavascriptInterface public void pick() {
             hand.post(new Runnable() { @Override public void run() {
@@ -380,6 +435,7 @@ public final class Main extends Activity {
 
         /** With a name: a copy of the open document. Without: a new, empty note. */
         @JavascriptInterface public void create(int turn, final String name) {
+            if (name == null || name.length() > 4096 || !Access.clean(name)) return;
             final String from = name.isEmpty() ? "" : core.id(turn);
             if (from == null) return;
             hand.post(new Runnable() { @Override public void run() {
@@ -390,9 +446,11 @@ public final class Main extends Activity {
         }
 
         @JavascriptInterface public void go(final String url) {
-            if (!url.matches("(?i)(https?|mailto|tel):.*")) return;
+            if (url == null || !Markdown.external(url)) return;
             hand.post(new Runnable() { @Override public void run() {
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (ActivityNotFoundException | SecurityException e) { tell("problem", Json.quote("Nothing on this device opens " + url)); }
+                if (web == null || now != Main.this || isFinishing()) return;
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); }
+                catch (RuntimeException e) { tell("problem", Json.quote("This link could not be opened.")); }
             } });
         }
 
@@ -414,20 +472,20 @@ public final class Main extends Activity {
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
 
         @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-            Uri u = r.getUrl();
-            String p = u.getPath();
-            if (!r.isForMainFrame() && "data".equals(u.getScheme())) return null;
             try {
-                if (!"GET".equals(r.getMethod()) || !"https".equals(u.getScheme()) || !HOST.equals(u.getEncodedAuthority())
-                        || p == null || !p.startsWith("/") || p.contains("..") || p.indexOf('\\') >= 0
-                        || r.isForMainFrame() != p.equals("/")) return missing();
-                String name = p.equals("/") ? "page.html" : p.substring(1), type = type(name);
+                Uri u = r.getUrl();
+                if (!"GET".equals(r.getMethod())) return missing();
+                if (!r.isForMainFrame() && "data".equals(u.getScheme())) return null; // CSP allows embedded images
+                if (!"https".equals(u.getScheme()) || !HOST.equals(u.getEncodedAuthority())
+                        || u.getEncodedQuery() != null || u.getEncodedFragment() != null) return missing();
+                String p = u.getPath(), type = Access.resourceType(p, r.isForMainFrame());
                 if (type == null) return missing();
+                String name = r.isForMainFrame() ? "page.html" : p.substring(1);
                 // WebView consumes and closes the stream. Do not copy entire images into the Java heap.
                 if (!name.startsWith("doc/")) return answer(200, type, getAssets().open(name));
-                String id = type.startsWith("image/") ? core.picture(name.substring(4)) : null;
+                String id = core.picture(name.substring(4));
                 if (id != null) {
-                    InputStream i = getContentResolver().openInputStream(Uri.parse(id));
+                    InputStream i = getContentResolver().openInputStream(content(id));
                     if (i != null) return answer(200, type, i);
                 }
             } catch (IOException | RuntimeException e) { trouble("Resource unavailable"); }
@@ -446,26 +504,12 @@ public final class Main extends Activity {
         HashMap<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-store");
         headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("Referrer-Policy", "no-referrer");
+        if ("text/html".equals(type)) headers.put("Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
+                + "base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'; worker-src 'none'");
         if ("image/svg+xml".equals(type)) headers.put("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
         return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, code, code == 200 ? "OK" : "Not Found", headers, data);
-    }
-
-    private static String type(String name) {
-        switch (name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT)) {
-            case "html": return "text/html";
-            case "css": return "text/css";
-            case "js": return "text/javascript";
-            case "otf": return "font/otf";
-            case "woff2": return "font/woff2";
-            case "png": return "image/png";
-            case "jpg": case "jpeg": return "image/jpeg";
-            case "gif": return "image/gif";
-            case "webp": return "image/webp";
-            case "avif": return "image/avif";
-            case "bmp": return "image/bmp";
-            case "svg": return "image/svg+xml";
-            default: return null;
-        }
     }
 
     /** Files by their content:// address. */
@@ -478,7 +522,7 @@ public final class Main extends Activity {
         private static long number(Cursor c, String k) { int i = c.getColumnIndex(k); return i < 0 || c.isNull(i) ? 0 : c.getLong(i); }
 
         @Override public Core.Info info(String id) throws IOException {
-            Uri u = Uri.parse(id);
+            Uri u = content(id);
             String name = null; long modified = 0, size = 0, flags = DocumentsContract.Document.FLAG_SUPPORTS_WRITE;
             try (Cursor c = cr.query(u, null, null, null, null)) {
                 if (c != null && c.moveToFirst()) {
@@ -490,13 +534,17 @@ public final class Main extends Activity {
             } catch (IllegalArgumentException | UnsupportedOperationException e) {
                 if (String.valueOf(e.getMessage()).contains("FileNotFound")) throw new FileNotFoundException();
             }
-            if (name == null) name = u.getLastPathSegment() == null ? "note.md" : u.getLastPathSegment().replaceAll(".*/", "");
+            if (name == null) {
+                String last = u.getLastPathSegment();
+                name = last == null ? "note.md" : last.substring(last.lastIndexOf('/') + 1);
+            }
+            if (name.length() > 4096 || !Access.clean(name)) throw new IOException("Invalid document name");
             boolean may = app.checkUriPermission(u, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
             return new Core.Info(id, name, null, modified, size, may && (flags & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0);
         }
 
         @Override public byte[] read(String id, int limit) throws IOException {
-            try (InputStream i = cr.openInputStream(Uri.parse(id))) {
+            try (InputStream i = cr.openInputStream(content(id))) {
                 if (i == null) throw new FileNotFoundException();
                 byte[] b = i.readNBytes(limit == 0 ? Core.LIMIT + 1 : limit);
                 if (b.length > Core.LIMIT) throw new IOException("it is larger than 16 MB");
@@ -505,7 +553,7 @@ public final class Main extends Activity {
         }
 
         @Override public void write(String id, byte[] b) throws IOException {
-            try (ParcelFileDescriptor p = cr.openFileDescriptor(Uri.parse(id), "wt")) {
+            try (ParcelFileDescriptor p = cr.openFileDescriptor(content(id), "wt")) {
                 if (p == null) throw new FileNotFoundException();
                 try (FileOutputStream o = new FileOutputStream(p.getFileDescriptor())) {
                     o.write(b);
@@ -522,40 +570,50 @@ public final class Main extends Activity {
             return false;
         }
 
+        // Providers may return a different document ID, never a different authority or tree.
+        private static Uri sameTree(Uri parent, Uri result) throws IOException {
+            Uri u = content(result.toString());
+            if (!parent.getEncodedAuthority().equals(u.getEncodedAuthority())
+                    || !DocumentsContract.isTreeUri(parent) || !DocumentsContract.isTreeUri(u)
+                    || !DocumentsContract.getTreeDocumentId(parent).equals(DocumentsContract.getTreeDocumentId(u))
+                    || DocumentsContract.getDocumentId(u).isEmpty()) throw new IOException("Unexpected file location");
+            return u;
+        }
+
         @Override public Core.Info make(String folder, String in, String name, boolean dir) throws IOException {
-            Uri tree = Uri.parse(folder), up = in.isEmpty() ? DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)) : Uri.parse(in);
+            Uri tree = content(folder), up = in.isEmpty() ? DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)) : sameTree(tree, content(in));
             try {
                 Uri u = DocumentsContract.createDocument(cr, up, dir ? DocumentsContract.Document.MIME_TYPE_DIR : "text/markdown", name);
                 if (u == null) throw new IOException("this folder does not take new files");
-                return info(u.toString());
+                return info(sameTree(up, u).toString());
             } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) { throw new IOException("this folder does not take new files"); }
         }
 
         @Override public Core.Info rename(String id, String name) throws IOException {
             try {
                 String was = info(id).name;
-                Uri u = DocumentsContract.renameDocument(cr, Uri.parse(id), name);
-                Core.Info n = info(u == null ? id : u.toString());
+                Uri original = content(id), u = DocumentsContract.renameDocument(cr, original, name);
+                Core.Info n = info(u == null ? id : sameTree(original, u).toString());
                 if (n.name.equals(name) || !was.equalsIgnoreCase(name)) return n;
                 // only capitals were to change: the device's own storage finds "Idea.md" taken by idea.md itself, and makes it "Idea (1).md". Now the name is free
-                try { u = DocumentsContract.renameDocument(cr, Uri.parse(n.id), name); return info(u == null ? n.id : u.toString()); } catch (IOException | RuntimeException e) { return n; }
+                try { u = DocumentsContract.renameDocument(cr, content(n.id), name); return info(u == null ? n.id : sameTree(original, u).toString()); } catch (IOException | RuntimeException e) { return n; }
             } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) { throw new IOException("Android does not allow another name here"); }
         }
 
         @Override public void delete(String id) throws IOException {
             try {
-                if (!DocumentsContract.deleteDocument(cr, Uri.parse(id))) throw new IOException("Android refused");
+                if (!DocumentsContract.deleteDocument(cr, content(id))) throw new IOException("Android refused");
             } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) { throw new IOException("Android does not allow it here"); }
         }
 
         @Override public String folderName(String folder) {
-            Uri u = Uri.parse(folder);
+            Uri u = content(folder);
             try { return info(DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u)).toString()).name; }
             catch (IOException | RuntimeException e) { return u.getLastPathSegment(); }
         }
 
         @Override public List<Core.Info> walk(String folder) throws IOException {
-            Uri tree = Uri.parse(folder);
+            Uri tree = content(folder);
             List<Core.Info> out = new ArrayList<>();
             ArrayDeque<String[]> todo = new ArrayDeque<>();
             HashSet<String> visited = new HashSet<>();
@@ -569,16 +627,18 @@ public final class Main extends Activity {
                     if (c == null) { if (d[1].isEmpty()) throw new FileNotFoundException(); continue; }
                     while (c.moveToNext()) {
                         String id = c.getString(0), name = c.getString(1);
-                        if (id == null || name == null || name.isEmpty() || name.contains("/") || name.startsWith(".") || name.equals("node_modules")) continue;
+                        if (id == null || name == null || name.isEmpty() || !Access.clean(name) || name.contains("/") || name.startsWith(".") || name.equals("node_modules")) continue;
                         if (out.size() >= 20000) throw new IOException("over 20,000 items. Choose a smaller folder");
-                        if (id.length() > 16384 || name.length() + d[1].length() > 4096
-                                || (pathBudget -= id.length() + name.length() + d[1].length()) < 0)
+                        if (id.isEmpty() || id.length() > 16384 || name.length() + d[1].length() > 4096)
+                            throw new IOException("file paths are too long. Choose a smaller folder");
+                        String address = DocumentsContract.buildDocumentUriUsingTree(tree, id).toString();
+                        if (!Access.content(address) || (pathBudget -= address.length() + name.length() + d[1].length()) < 0)
                             throw new IOException("file paths are too long. Choose a smaller folder");
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) {
                             todo.add(new String[]{id, d[1] + name + "/"});
-                            out.add(new Core.Info(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), name, d[1] + name + "/", 0, 0, true));
+                            out.add(new Core.Info(address, name, d[1] + name + "/", 0, 0, true));
                         }
-                        else out.add(new Core.Info(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), name, d[1] + name, c.getLong(3), c.getLong(4), (c.getLong(5) & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0));
+                        else out.add(new Core.Info(address, name, d[1] + name, c.getLong(3), c.getLong(4), (c.getLong(5) & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0));
                     }
                 } catch (IllegalArgumentException e) { if (d[1].isEmpty()) throw new FileNotFoundException(); }
             }

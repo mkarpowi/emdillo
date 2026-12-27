@@ -33,7 +33,9 @@ final class Core {
     static final class Info {
         final String id, name, path; final long modified, size; final boolean writable;
         Info(String id, String name, String path, long modified, long size, boolean writable) {
-            this.id = id; this.name = name; this.path = path; this.modified = modified; this.size = size; this.writable = writable;
+            // State and recovery records use tabs and newlines as field separators.
+            if (!id.equals(flat(id))) throw new IllegalArgumentException("Invalid document address");
+            this.id = id; this.name = flat(name); this.path = path; this.modified = modified; this.size = size; this.writable = writable;
         }
     }
 
@@ -67,6 +69,7 @@ final class Core {
     private final Map<String, Title> titles = new HashMap<>();
     private boolean loaded;
     private int walks;
+    private volatile int selection;  // changes only when a different tree is selected or access is revoked
 
     Core(File dir, Disk disk, Out out, Executor io, Executor slow) {
         this.dir = dir; this.disk = disk; this.out = out; this.io = io; this.slow = slow;
@@ -173,8 +176,8 @@ final class Core {
     /** The name and the address of the file that an unsaved text belongs to. */
     private String[] who(String id) {
         byte[] b = take(new File(unsaved(id).getPath() + ".name"));
-        String[] f = (b == null ? "note.md" : new String(b, StandardCharsets.UTF_8)).split("\n");
-        return new String[]{f[0], f.length > 1 ? f[1] : "?"};
+        String[] f = (b == null ? "note.md" : new String(b, StandardCharsets.UTF_8)).split("\n", -1);
+        return new String[]{f[0].isEmpty() ? "note.md" : f[0], f.length > 1 && !f[1].isEmpty() ? f[1] : "?"};
     }
 
     private void remember(Info i, String title) {
@@ -206,9 +209,35 @@ final class Core {
 
     void open(String id) { open(id, false); }
 
+    /** The page may select a displayed entry. It cannot supply an arbitrary provider address. */
+    void openListed(String id) { open(id, false, true); }
+
+    private boolean listed(String id) {
+        if (id == null || id.isEmpty() || !flat(id).equals(id)) return false;
+        if (id.startsWith(LOST)) {
+            if (!id.matches("unsaved:(?:[0-9a-f]{32}|[0-9a-f]{40})")) return false;
+            File u = unsaved(id);
+            return u.isFile() && new File(u + ".name").isFile();
+        }
+        synchronized (this) {
+            if (at != null && at.id.equals(id) || known(id) != null) return true;
+            for (String line : get("recent").split("\n")) {
+                String[] fields = line.split("\t", -1);
+                if (fields.length == 3 && fields[0].equals(id)) return true;
+            }
+        }
+        return false;
+    }
+
     /** Quiet: when the last document is gone at the start, there is no need to complain. */
-    void open(final String id, final boolean quiet) {
+    void open(String id, boolean quiet) { open(id, quiet, false); }
+
+    private void open(final String id, final boolean quiet, final boolean listedOnly) {
         io.execute(new Runnable() { @Override public void run() {
+            if (listedOnly && !listed(id)) {
+                out.event("problem", Json.quote("This note is no longer listed. Open it again with the file picker."));
+                return;
+            }
             String real = id.startsWith(LOST) ? who(id)[1] : id;
             if (!unsaved(real).equals(unsaved(id))) real = "?";  // the older of two texts: the file itself opens with the later one
             try {
@@ -232,8 +261,7 @@ final class Core {
         if (i.size > LIMIT) throw new IOException("it is larger than 16 MB");
         byte[] b = disk.read(id, 0);
         checkText(b);
-        Info twin = twin(i, b);
-        show(twin == null ? i : at(i, twin.path), b, true);
+        show(i, b, true, twin(i, b));
     }
 
     static String why(Exception e) {
@@ -256,7 +284,7 @@ final class Core {
         return null;
     }
 
-    private static final Pattern DOCUMENT = Pattern.compile("content://([^/]+)/(?:tree/[^/]+/)?document/([^/?#]+)");
+    private static final Pattern DOCUMENT = Pattern.compile("content://([^/?#]+)/+(?:tree/+[^/?#]+/+)?document/+([^/?#]+)/*(?:[?#].*)?");
 
     /** Android gives one file several addresses: alone, or by way of a folder. Whose it is and its own number stay the same. */
     static String document(String id) {
@@ -268,6 +296,10 @@ final class Core {
 
     /** Finish even edits made after the open was queued. Never replace the only copy of the user's text. */
     private boolean show(Info i, byte[] b, boolean restore) throws IOException {
+        return show(i, b, restore, null);
+    }
+
+    private boolean show(Info i, byte[] b, boolean restore, Info location) throws IOException {
         File u = unsaved(i.id);
         for (;;) {
             Draft late;
@@ -279,6 +311,7 @@ final class Core {
                         return false;
                     }
                     if (!restore) detach(u);
+                    if (location != null) i = at(i, byPath.get(location.path) == location ? location.path : null);
                     if (!install(i, b, restore ? take(u) : null, u)) return false;
                     break;
                 }
@@ -436,6 +469,7 @@ final class Core {
 
     synchronized String edit(int a, int z, String old, String text) {
         if (doc == null || doc.foreign) return no("This file can only be read");
+        if (text.indexOf(0) >= 0) return no("Text cannot contain a null character");
         if (z < 0) z = doc.size() - 1;
         if (!doc.replace(a, z, old, text)) return no("This piece has changed meanwhile. Your words are still here: copy them before you leave it");
         changed();
@@ -444,6 +478,9 @@ final class Core {
 
     synchronized String insert(int after, String text) {
         if (doc == null || doc.foreign) return no("This file can only be read");
+        // The page uses -1 to prepend and the line count to append.
+        if (after < -1 || after > doc.size()) return no("This insertion point has moved");
+        if (text.indexOf(0) >= 0) return no("Text cannot contain a null character");
         int line = doc.insert(after, text);
         changed();
         return page().replaceFirst("^\\{", "{\"line\":" + line + ",");
@@ -515,6 +552,7 @@ final class Core {
 
     /** Puts what has been agreed in the passage's place, as one step that can be undone. */
     synchronized String keep(Passage p, String text) {
+        if (text.indexOf(0) >= 0) return no("Text cannot contain a null character");
         Passage q = find(p);
         if (q == null || !doc.put(q.a, q.z, q.text, text)) return no("This passage was changed by something else meanwhile, so the new text does not fit any more");
         changed();
@@ -552,7 +590,7 @@ final class Core {
 
     private static void checkText(byte[] b) throws IOException {
         checkSize(b);
-        for (int k = 0; k < Math.min(b.length, 4096); k++) if (b[k] == 0) throw new IOException("it is not a text file");
+        for (byte c : b) if (c == 0) throw new IOException("it is not a text file");
     }
 
     // At most one waiting write per open document. Keep its original place in the serial I/O queue.
@@ -638,7 +676,7 @@ final class Core {
                 mine = currentBytes(); was = base; i = at; revision = edits;
             }
             try {
-                checkSize(mine);  // refuse before truncating a file we could not read back
+                checkText(mine);  // refuse before truncating a file we could not read back
                 byte[] now = disk.read(i.id, 0);
                 if (!Arrays.equals(now, mine)) {
                     if (!Arrays.equals(now, was)) {
@@ -696,8 +734,19 @@ final class Core {
         forgetText(o.id);
     }
 
-    /** A document goes on as another file, which Android has just made. From: the document it was asked for, open or not. */
-    void saveAs(final String id, final String from) {
+    // A create result must be a new, empty document. A provider's reported size can be missing or stale.
+    private void requireEmpty(String id) throws IOException {
+        if (disk.read(id, 1).length != 0) throw new IOException("the destination already contains data. Choose a new file");
+    }
+
+    void createFromPicker(String id, String from) {
+        if (from.isEmpty()) openNew(id, true); else saveCopy(id, from, true);
+    }
+
+    /** A document goes on as another file. From: the document it was asked for, open or not. */
+    void saveAs(String id, String from) { saveCopy(id, from, false); }
+
+    private void saveCopy(final String id, final String from, final boolean created) {
         io.execute(new Runnable() { @Override public void run() {
             try {
                 if (one(id).equals(one(from))) throw new IOException("choose a different file for the copy");
@@ -705,7 +754,8 @@ final class Core {
                 synchronized (Core.this) { if (doc != null && at.id.equals(from)) { d = doc; mine = currentBytes(); } }
                 if (mine == null) mine = take(unsaved(from));  // Android has closed the app in between
                 if (mine == null) mine = disk.read(from, 0);
-                checkSize(mine);
+                checkText(mine);
+                if (created) requireEmpty(id);
                 disk.write(id, mine);
                 if (!Arrays.equals(disk.read(id, 0), mine)) throw new IOException("the file does not read back as it was written");
                 Info n = disk.info(id);
@@ -729,10 +779,17 @@ final class Core {
         } });
     }
 
-    /** A new, empty file, which Android has just made. */
-    void fresh(final String id) {
+    void fresh(String id) { openNew(id, false); }
+
+    private void openNew(final String id, final boolean created) {
         io.execute(new Runnable() { @Override public void run() {
-            try { Info n = disk.info(id); out.made(id); show(n, disk.read(id, 0), false); } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("The new file could not be opened: " + why(e))); }
+            try {
+                Info n = disk.info(id);
+                if (created) requireEmpty(id);
+                byte[] bytes = created ? new byte[0] : disk.read(id, 0);
+                checkText(bytes);
+                out.made(id); show(n, bytes, false);
+            } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("The new file could not be opened: " + why(e))); }
         } });
     }
 
@@ -755,7 +812,7 @@ final class Core {
                     if (dirty) put(new File(dir, "before/" + hash(i.id) + ".mine"), currentBytes());
                     draftFailed = false;
                     drop(unsaved(i.id));
-                    show(new Info(i.id, i.name, i.path, n.modified, n.size, i.writable), now, false);
+                    show(new Info(i.id, i.name, at.path, n.modified, n.size, i.writable), now, false);
                 }
             } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("This file could not be read: " + why(e))); }
         } });
@@ -785,14 +842,14 @@ final class Core {
             checkText(now);
             synchronized (Core.this) {
                 if (at == null || !at.id.equals(i.id)) return;
-                if (base != null && Arrays.equals(now, base)) { conflict = null; at = new Info(i.id, i.name, i.path, n.modified, n.size, i.writable); return; }
+                if (base != null && Arrays.equals(now, base)) { conflict = null; at = new Info(i.id, i.name, at.path, n.modified, n.size, i.writable); return; }
                 if (dirty) {
                     String version = hash(now);
                     if (!version.equals(conflict)) { conflict = version; out.event("conflict", "null"); }
                     return;
                 }
                 previous = advance(); conflict = null;
-                doc = new Doc(now); base = now; at = new Info(i.id, i.name, i.path, n.modified, n.size, i.writable); renew();
+                doc = new Doc(now); base = now; at = new Info(i.id, i.name, at.path, n.modified, n.size, i.writable); renew();
             }
             if (previous != null) previous.run();
             out.event("followed", "null");
@@ -801,14 +858,24 @@ final class Core {
 
     // ---- the folder
 
+    // Drop all folder-derived references together. A separately opened note and its edits remain available.
+    private void clearFolder() {
+        selection++;
+        offeredKey = offeredTree = null;
+        notes = new ArrayList<>(); dirs = new ArrayList<>(); byPath.clear();
+        titles.clear(); texts.clear(); held = 0;
+        picturesChanged();
+        if (at != null) at = at(at, null);
+    }
+
     void folder(final String id, final String name) {
         final int walk;
         final boolean first;
         synchronized (this) {
             walk = ++walks;
             first = byPath.isEmpty() || !get("folder").equals(id);
-            if (!get("folder").equals(id)) { notes = new ArrayList<>(); dirs = new ArrayList<>(); byPath.clear(); picturesChanged(); if (at != null) at = at(at, null); }
-            set("folder", id); set("folder.name", name == null ? "Selected folder" : name);
+            if (!get("folder").equals(id)) clearFolder();
+            set("folder", id); set("folder.name", name == null ? "Selected folder" : flat(name));
         }
         slow.execute(new Runnable() { @Override public void run() {
             try {
@@ -817,7 +884,7 @@ final class Core {
                     String label = disk.folderName(id);
                     synchronized (Core.this) {
                         if (walk != walks) return;
-                        if (label != null && !label.isEmpty()) set("folder.name", label);
+                        if (label != null && !label.isEmpty()) set("folder.name", flat(label));
                     }
                     flush();
                 }
@@ -843,7 +910,11 @@ final class Core {
                     String k = version(i);
                     synchronized (Core.this) { if (walk != walks) return; if (titles.containsKey(k)) continue; }
                     String t = "";
-                    try { t = Markdown.title(Doc.decode(whole(disk.read(i.id, 8192)))); } catch (IOException | RuntimeException e) { /* retry on the next walk */ continue; }
+                    try {
+                        byte[] prefix = whole(disk.read(i.id, 8192));
+                        checkText(prefix);
+                        t = Markdown.title(Doc.decode(prefix));
+                    } catch (IOException | RuntimeException e) { /* retry on the next walk */ continue; }
                     synchronized (Core.this) {
                         if (walk != walks) return;
                         if (byPath.get(i.path) != i) continue;
@@ -857,7 +928,14 @@ final class Core {
                     try { store(md); } catch (IOException e) { /* they are read again next time */ }
                 }
             } catch (IOException | RuntimeException e) {
-                synchronized (Core.this) { if (walk != walks) return; if (e instanceof SecurityException) set("folder", ""); }  // anything else may pass
+                synchronized (Core.this) {
+                    if (walk != walks) return;
+                    if (e instanceof SecurityException) {
+                        clearFolder(); set("folder", ""); set("folder.name", "");
+                        new File(dir, "titles").delete();
+                        flush(); out.event("files", "null");
+                    }
+                }
                 out.event("problem", Json.quote("The folder could not be read: " + why(e)));
             }
         } });
@@ -880,7 +958,7 @@ final class Core {
             try {
                 Info t = twin(i, b);
                 if (t == null) return;
-                synchronized (Core.this) { if (at == null || !at.id.equals(i.id)) return; at = at(at, t.path); picturesChanged(); }
+                synchronized (Core.this) { if (at == null || !at.id.equals(i.id) || byPath.get(t.path) != t) return; at = at(at, t.path); picturesChanged(); }
                 out.event("files", "null");
             } catch (IOException | RuntimeException e) { /* it stays as it is */ }
         } });
@@ -959,16 +1037,23 @@ final class Core {
     }
 
     /** The list is right at once; then the folder is read again, in case something else happened in it. */
-    private void again() { out.event("files", "null"); String f = get("folder"); if (!f.isEmpty()) folder(f, get("folder.name")); }
+    private synchronized void again(int request) {
+        if (selection != request) return;
+        out.event("files", "null");
+        String f = get("folder");
+        if (!f.isEmpty()) folder(f, get("folder.name"));
+    }
 
     /** A new note, or a new folder, in the folder with this path; nothing means the open folder itself. */
     void make(final String in, final String wish, final boolean dir) {
+        final int request = selection;
         io.execute(new Runnable() { @Override public void run() {
             try {
                 String tree, name = clean(wish), to = "";
                 synchronized (Core.this) {
                     tree = get("folder");
-                    if (!in.isEmpty()) { Info d = byPath.get(in); if (d == null) throw new FileNotFoundException(); to = d.id; }
+                    if (request != selection || tree.isEmpty()) throw new FileNotFoundException();
+                    if (!in.isEmpty()) { Info d = byPath.get(in); if (d == null || !in.endsWith("/")) throw new FileNotFoundException(); to = d.id; }
                     if (!dir) name = EXTENSION.matcher(name).replaceFirst("");
                     if (name.isEmpty()) { String n = dir ? "New folder" : "Untitled"; name = n; for (int k = 2; taken(in + name + (dir ? "" : ".md"), ""); k++) name = n + " " + k; }
                     if (!dir) name += ".md";
@@ -976,16 +1061,18 @@ final class Core {
                 }
                 Info n = disk.make(tree, to, name, dir);
                 n = at(n, in + n.name + (dir ? "/" : ""));
-                synchronized (Core.this) { if (!get("folder").equals(tree)) return; put(n); }
-                if (!dir) { out.made(n.id); show(n, disk.read(n.id, 0), false); }
+                if (!dir) requireEmpty(n.id);
+                synchronized (Core.this) { if (request != selection) return; put(n); }
+                if (!dir) { out.made(n.id); show(n, new byte[0], false, n); }
                 out.event("made", Json.quote(n.path));
-                again();
+                again(request);
             } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("It could not be made here: " + why(e))); }
         } });
     }
 
     /** Another name for a note, in the same folder. What is remembered about it goes along. */
     void rename(final String id, final String wish) {
+        final int request = selection;
         io.execute(new Runnable() { @Override public void run() {
             try {
                 Info i;
@@ -993,7 +1080,7 @@ final class Core {
                 Title title;
                 synchronized (Core.this) {
                     i = known(id);
-                    if (i == null) throw new FileNotFoundException();
+                    if (request != selection || i == null) throw new FileNotFoundException();
                     if (name.isEmpty()) return;
                     if (!EXTENSION.matcher(name).find()) name += i.name.substring(i.name.lastIndexOf('.'));
                     path = up(i.path);
@@ -1006,16 +1093,18 @@ final class Core {
                 if (!one(id).equals(one(n.id))) detach(unsaved(n.id));
                 List<String> old = new ArrayList<>(Collections.singletonList(id));
                 synchronized (Core.this) {
-                    take(i); put(n);
-                    if (title != null) titles.put(version(n), title);
-                    if (at != null && one(at.id).equals(one(id))) { if (!at.id.equals(id)) old.add(at.id); at = n; } else if (at != null && i.path.equals(at.path)) at = at(at, null);  // it may have been opened alone, by another address
+                    if (request == selection) {
+                        take(i); put(n);
+                        if (title != null) titles.put(version(n), title);
+                    } else n = at(n, null);
+                    if (at != null && one(at.id).equals(one(id))) { if (!at.id.equals(id)) old.add(at.id); at = n; } else if (request == selection && at != null && i.path.equals(at.path)) at = at(at, null);  // it may have been opened alone, by another address
                     for (String o : old) if (!o.equals(n.id)) carry(o, n);
                 }
                 // Clear any previous occupant once, before moving either address of the note.
                 if (!old.contains(n.id)) out.made(n.id);
                 for (String o : old) if (!o.equals(n.id)) out.moved(o, n.id);
                 out.event("renamed", Json.quote(n.name));
-                again(); flush();
+                again(request); flush();
             } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("It could not be renamed: " + why(e))); }
         } });
     }
@@ -1043,6 +1132,7 @@ final class Core {
 
     /** Deletes a note, but only once a copy is inside the app, from where it can be brought back. */
     void remove(final String id) {
+        final int request = selection;
         io.execute(new Runnable() { @Override public void run() {
             try {
                 Info i;
@@ -1051,9 +1141,9 @@ final class Core {
                 String from;
                 synchronized (Core.this) {
                     i = known(id);
-                    if (i == null) throw new FileNotFoundException();
+                    if (request != selection || i == null) throw new FileNotFoundException();
                     Info d = byPath.get(up(i.path));
-                    from = i.path.replace('\n', ' ') + "\n" + get("folder") + "\n" + (d == null ? "" : d.id);
+                    from = flat(i.path) + "\n" + get("folder") + "\n" + (d == null ? "" : d.id);
                     open = at != null && one(at.id).equals(one(id));
                     if (open && dirty) { mine = currentBytes(); original = base; }
                 }
@@ -1077,9 +1167,11 @@ final class Core {
                 File f = new File(dir, "deleted/" + key);
                 put(new File(f.getPath() + ".name"), from.getBytes(StandardCharsets.UTF_8));
                 put(f, b);
+                if (request != selection) throw new IOException("the selected folder changed");
                 disk.delete(id);
                 synchronized (Core.this) {
-                    take(i); forget(id); drop(unsaved(id));
+                    if (request == selection) take(i);
+                    forget(id); drop(unsaved(id));
                     if (open) {
                         // The deletion backup already contains this edit. Do not revive it if the name is reused.
                         // Anything typed during deletion still needs its own recovery copy.
@@ -1092,29 +1184,67 @@ final class Core {
                 if (all != null) { Arrays.sort(all); for (int k = 0; k < all.length - 40; k++) new File(dir, "deleted/" + all[k]).delete(); }  // the last twenty
                 if (open) out.event("home", "null");
                 out.event("deleted", Json.list(Arrays.asList(key, i.name)));
-                again(); flush();
+                again(request); flush();
             } catch (IOException | RuntimeException e) { out.event("problem", Json.quote("It was not deleted: " + why(e))); }
         } });
     }
 
-    /** Brings a deleted note back to where it was, also when another folder is open now; or to the open folder if its own is gone. */
-    void restore(final String key) {
+    // Cross-folder recovery requires one explicit choice for this backup and this selection.
+    private String offeredKey, offeredTree;
+
+    void restore(String key) { recover(key, selection, false); }
+
+    void restoreHere(String key, String tree) {
+        final int request;
+        synchronized (this) {
+            if (offeredKey == null || !offeredKey.equals(key) || !offeredTree.equals(tree) || !tree.equals(get("folder"))) {
+                out.event("problem", Json.quote("That recovery choice is no longer available. Try bringing the note back again."));
+                return;
+            }
+            offeredKey = offeredTree = null;
+            request = selection;
+        }
+        recover(key, request, true);
+    }
+
+    private void recover(final String key, final int request, final boolean redirect) {
         io.execute(new Runnable() { @Override public void run() {
-            File f = new File(dir, "deleted/" + key.replaceAll("[^0-9]", ""));
+            if (key == null || !key.matches("[0-9]{1,19}")) {
+                out.event("problem", Json.quote("Invalid recovery entry"));
+                return;
+            }
+            File f = new File(dir, "deleted/" + key);
             byte[] b = take(f), p = take(new File(f.getPath() + ".name"));
             if (b == null || p == null) { out.event("problem", Json.quote("It could not be brought back: " + why(new FileNotFoundException()))); return; }
-            String[] from = new String(p, StandardCharsets.UTF_8).split("\n");  // its path; since 0.4.2 also the address of the open folder, and of the one it was in
+            String[] from = new String(p, StandardCharsets.UTF_8).split("\n", -1);  // its path; since 0.4.2 also the address of the open folder, and of the one it was in
             String in = up(from[0]), name = from[0].substring(in.length()), tree, to;
             Info n = null;
             try {
+                if (name.isEmpty() || name.equals(".") || name.equals("..")) throw new IOException("invalid recovery name");
                 boolean here;
                 synchronized (Core.this) {
-                    tree = get("folder"); here = from.length < 2 || from[1].equals(tree);
-                    if (!here || !byPath.containsKey(in)) in = "";
+                    if (request != selection) throw new IOException("the selected folder changed");
+                    offeredKey = offeredTree = null;
+                    tree = get("folder");
+                    here = redirect || from.length < 2 || from[1].isEmpty() || from[1].equals(tree);
+                    if (redirect || !here || !byPath.containsKey(in)) in = "";
                     to = in.isEmpty() ? "" : byPath.get(in).id;
                 }
-                if (!here) try { n = disk.make(from[1], from.length < 3 ? "" : from[2], name, false); } catch (IOException | RuntimeException e) { here = true; }
                 if (here) n = disk.make(tree, to, name, false);
+                else try {
+                    n = disk.make(from[1], from.length < 3 ? "" : from[2], name, false);
+                } catch (IOException | RuntimeException unavailable) {
+                    synchronized (Core.this) {
+                        if (tree.isEmpty() || request != selection) throw unavailable;
+                        offeredKey = key; offeredTree = tree;
+                        out.event("deleted", Json.list(Arrays.asList(key, name,
+                                "The original folder is unavailable. The recovery copy is still in Emdillo.",
+                                tree, get("folder.name"))));
+                    }
+                    return;
+                }
+                requireEmpty(n.id);
+                if (redirect && request != selection) throw new IOException("the selected folder changed");
                 try { disk.write(n.id, b); }
                 catch (IOException | RuntimeException e) {
                     // Only remove an empty placeholder after a failed write. A later error could mean another writer has taken over.
@@ -1125,9 +1255,12 @@ final class Core {
                 if (!Arrays.equals(disk.read(n.id, 0), b)) throw new IOException("the file does not read back as it was written");
                 Info now = disk.info(n.id);
                 now = at(now, here ? in + now.name : null);
-                if (here) synchronized (Core.this) { put(now); }
-                show(now, b, false);
-                if (here) again();
+                synchronized (Core.this) {
+                    if (request == selection && here) put(now);
+                    else now = at(now, null);
+                }
+                show(now, b, false, now);
+                if (here) again(request);
                 f.delete(); new File(f.getPath() + ".name").delete();
             } catch (IOException | RuntimeException e) {
                 out.event("deleted", Json.list(Arrays.asList(key, name, why(e))));  // the copy is still here, and can be asked for again
@@ -1159,6 +1292,7 @@ final class Core {
 
     /** Notes whose text has these words, as they are found: address, path, title, the place, and what to look for there. An empty search only ends the one before. */
     void search(final String words, final int n) {
+        final int request = selection;
         looking = n;
         final String[] w = words.trim().toLowerCase(Locale.ROOT).split("\\s+");
         if (w[0].isEmpty()) return;
@@ -1170,7 +1304,7 @@ final class Core {
             long t = System.nanoTime();
             int found = 0;
             for (Info i : all) {
-                if (looking != n) return;
+                if (request != selection || looking != n) return;
                 SearchText s;
                 try { s = words(i); } catch (IOException | RuntimeException e) { continue; }
                 if (s == null) continue;
@@ -1181,21 +1315,30 @@ final class Core {
                     l.add(Json.raw(Json.list(Arrays.asList(i.id, i.path, title, c[0], c[1]))));
                     if (++found == 100) break;
                 }
-                if (!l.isEmpty() && System.nanoTime() - t > 150000000L) { out.event("found", Json.of("n", n, "l", Json.raw(Json.list(l)), "done", false)); l.clear(); t = System.nanoTime(); }
+                if (!l.isEmpty() && System.nanoTime() - t > 150000000L) {
+                    found(request, n, l, false); l.clear(); t = System.nanoTime();
+                }
             }
-            if (looking == n) out.event("found", Json.of("n", n, "l", Json.raw(Json.list(l)), "done", true));
+            found(request, n, l, true);
         } });
+    }
+
+    private synchronized void found(int request, int n, List<Json.Raw> hits, boolean done) {
+        if (request == selection && looking == n)
+            out.event("found", Json.of("n", n, "l", Json.raw(Json.list(hits)), "done", done));
     }
 
     private SearchText words(Info i) throws IOException {
         if (i.size > SEARCH_LIMIT) return null;
         synchronized (this) {
+            if (byPath.get(i.path) != i) return null;
             SearchText cached = texts.get(i.id);
             if (cached != null && cached.modified == i.modified && cached.size == i.size) return cached;
         }
         // Providers may report a stale or unknown file size. Never index a truncated note.
         byte[] bytes = disk.read(i.id, SEARCH_LIMIT + 1);
         if (bytes.length > SEARCH_LIMIT) return null;
+        checkText(bytes);
         SearchText s = new SearchText(i, Doc.decode(bytes));
         synchronized (this) {
             if (byPath.get(i.path) != i) return null;  // replaced while reading
@@ -1250,7 +1393,7 @@ final class Core {
             if (n == null && x != null) n = byPath.get(x + ".md");
             if (n == null || !notes.contains(n)) return false;
         }
-        open(n.id);
+        openListed(n.id);
         return true;
     }
 

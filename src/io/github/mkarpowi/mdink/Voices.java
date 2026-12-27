@@ -12,6 +12,12 @@ import java.util.MissingResourceException;
 
 /** The device's voices, put in order and given names. Speech engines have only codes for them, such as en-us-x-iol-local. */
 final class Voices {
+    // Recheck after a permission dialog or a delay on the main thread.
+    static boolean mayListen(Core core, String requested, String current) {
+        return !requested.isEmpty() && requested.equals(current) && "1".equals(core.get("talk.voiceNotice"))
+                && !"1".equals(core.get("talk.mute")) && !"1".equals(core.get("talk.off"));
+    }
+
     /** End of the next utterance. Look back only in this chunk, preferring a complete sentence. */
     static int until(String text, int start) {
         int limit = Math.min(start + 1500, text.length());

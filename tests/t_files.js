@@ -59,3 +59,21 @@ id('fi').value='café so İstanbul';id('fi').fire('input');ok('a hit can span em
 id('fi').value='i';id('fi').fire('input');ok('even a partial hit covers the whole letter',hits.length===2&&hits.join()==='İ,İ',hits.join());
 id('fi').value='end';id('fi').fire('input');ok('a hit after both expansions can end the note',hits.length===1&&hits[0].toString()==='END',hits.join());
 String.prototype.toLowerCase=lower1;
+
+// The destination changes only when the user explicitly chooses the offered folder.
+var savedRestoreHere=App.restoreHere,chosenRestore='';
+App.restoreHere=function(key,tree){chosenRestore=key+' '+tree};
+W.on('deleted',['987','note.md','The original folder is unavailable.','picked-tree','<Private>']);
+ok('recovery names the alternate destination without writing',!chosenRestore&&id('say').textContent.indexOf('<Private>')>=0&&id('say').querySelectorAll('button').length===2,id('say').textContent);
+id('say').querySelectorAll('button')[1].click();
+ok('recovery sends the offered ID and tree on request',chosenRestore==='987 picked-tree',chosenRestore);
+App.restoreHere=savedRestoreHere;
+
+// A provider may revoke access while a search is pending.
+var savedFiles=App.files,savedSearch=App.search,queries=[];
+App.search=function(q){queries.push(q)};
+App.files=function(){return '{"name":"","files":[],"dirs":[]}'};
+id('q').value='private';seek();var previousSearch=seeking;
+W.on('files');W.on('found',{n:previousSearch,l:[['old','old.md','Old title']],done:true});tick();
+ok('revocation cancels the query and drops late results',!queries.length&&!found&&!id('q').value&&!id('h-in').textContent,queries);
+App.files=savedFiles;App.search=savedSearch;

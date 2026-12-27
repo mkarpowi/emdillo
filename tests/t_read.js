@@ -17,3 +17,19 @@ id('b-aa').fire('click');ok('the panel for the text',!id('aa').hidden&&id('o1').
 id('theme').children[3].fire('click');ok('night',R0.attr['data-theme']==='night'&&App.get('theme')==='night');id('theme').children[0].fire('click');ok('auto is paper by day',R0.attr['data-theme']==='paper');rpc('night','1');window.on('night');ok('and dark by night',R0.attr['data-theme']==='night');id('face').fire('click');ok('sans',document.body.classList.contains('sans'));ok('Back closes the panel',goBack()&&id('aa').hidden);ok('then nothing is left to close',goBack()===false);
 window.innerWidth=800;window.innerHeight=1200;wfire('resize');ok('upright: its own sizes',kind==='medium'&&size===21&&wide===55,[kind,size,wide]);ok('the side panel lets go',!document.body.classList.contains('dock'),document.body.className);id('b-side').fire('click');ok('there it lies over the text',document.body.classList.contains('panel'));id('veil').fire('click');ok('a tap beside it closes it',!document.body.classList.contains('panel'));window.innerWidth=1200;window.innerHeight=800;wfire('resize');ok('on its side: as it was',size===30&&wide===121,[size,wide]);window.innerWidth=390;window.innerHeight=800;wfire('resize');ok('phone',kind==='compact');
 App.open('/nowhere/x.md');tick();ok('a missing file: says so, the note stays',/could not be opened/.test(id('say').textContent)&&doc.name==='a.md',id('say').textContent);home();ok('nothing open: recent ones',!id('home').hidden&&id('old').children.length>=3&&id('b-find').hidden,id('old').textContent);id('old').children[0].fire('click');tick();ok('one tap brings it back',doc&&id('home').hidden);
+// Test renderer limits with small local thresholds. The original source stays visible.
+(function(){
+ var texLimit=MAX_TEX,codeLimit=MAX_CODE,render=window.katex.renderToString,highlight=window.hljs.highlight,
+  n=0,s='<b>literal</b>',frag=make('div'),pre=make('pre'),code=make('code','',s),options;
+ MAX_TEX=MAX_CODE=5;
+ window.katex.renderToString=function(x,o){options=o;n++;return render(x,o)};
+ window.hljs.highlight=function(){n++;throw new Error('test highlighter unavailable')};
+ frag.innerHTML=tex(s,false);
+ ok('long math remains literal text',n===0&&frag.textContent===s&&!frag.querySelectorAll('b').length);
+ tex('x+y',true);ok('formula trust and dimensions are bounded',options&&options.trust===false&&options.maxSize>0&&options.maxSize<=100&&options.maxExpand<=500);
+ pre.setAttribute('data-lang','python');pre.appendChild(code);set(pre);
+ ok('long code needs no highlighter',n===1&&code.textContent===s&&!code.children.length);
+ pre.classList.remove('k');code.textContent='x=1';set(pre);
+ ok('highlighter failure leaves the code intact',n===2&&code.textContent==='x=1'&&pre.classList.contains('k'));
+ window.katex.renderToString=render;window.hljs.highlight=highlight;MAX_TEX=texLimit;MAX_CODE=codeLimit;
+})();

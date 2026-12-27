@@ -3,7 +3,7 @@
    how.wide: for what width it is laid out; how.size(text, bold, italic, px): how wide words are; how.math(html): {html, w, h} of a label with formulas;
    how.hex(colour): the same as #rrggbb, or null if there is no such colour. */
 (function(W){
-var how,FS=16,LH=1.24,MAX_EDGES=2400,MAX_POINTS=30000;
+var how,FS=16,LH=1.24,MAX_EDGES=2400,MAX_POINTS=30000,MAX_SOURCE=128*1024;
 function each(l,f){for(var i=0;i<l.length;i++)f(l[i],i)}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function r1(x){return String(Math.round(x*10)/10)}
@@ -92,7 +92,11 @@ function flow(N,E,X,lr,room,up,rough){ // rough: only to see how large it would 
  function under(b,c){while(c>=0){if(c===b)return true;c=X[c].up}return false}
  function leads(u,v){var q=[u],been={},t;while(q.length){t=q.pop();if(t===v)return true;if(been[t])continue;been[t]=1;each(V[t].o,function(a){q.push(a.v)})}return false}
  function rim(b,i,down){if(b<0)return[i];var l=[];each(V,function(v,j){if(under(b,v.box)&&!v[down?'o':'i'].some(function(a){return under(b,V[down?a.v:a.u].box)}))l.push(j)});return l.length?l:[i]}
- each(A,function(a){var e=a.e,b=a.rev?e.bb:e.ba,c=a.rev?e.ba:e.bb;if(!(b>=0)&&!(c>=0))return;each(rim(b>=0?b:-1,a.u,true),function(u){each(rim(c>=0?c:-1,a.v,false),function(v){if(u!==v&&!leads(v,u)){var x={u:u,v:v,len:k};V[u].o.push(x);V[v].i.push(x)}})})});
+ // One line between frames can imply many layout edges. Bound the work before expanding them.
+ var pairs=0;each(A,function(a){var e=a.e,b=a.rev?e.bb:e.ba,c=a.rev?e.ba:e.bb;if(!(b>=0)&&!(c>=0))return;
+  var left=rim(b>=0?b:-1,a.u,true),right=rim(c>=0?c:-1,a.v,false);
+  pairs+=left.length*right.length;if(pairs>MAX_EDGES)oops('This is too large to draw',e.ln||1);
+  each(left,function(u){each(right,function(v){if(u!==v&&!leads(v,u)){var x={u:u,v:v,len:k};V[u].o.push(x);V[v].i.push(x)}})})});
  var need=V.map(function(v){return v.i.length});each(V,function(v,i){if(!need[i])T.push(i)});for(i=0;i<T.length;i++)each(V[T[i]].o,function(a){if(!--need[a.v])T.push(a.v)});
  if(T.length!==V.length)oops('These lines cannot be arranged',1);
  function low(v){return most(v.i,function(a){return V[a.u].r+a.len},0)}
@@ -276,7 +280,7 @@ function pack(g,room){ // what does not hang together is laid out apart, side by
 // ---- lines of text to statements
 function lines(text,soft){ // [statement, line]; a ; ends one too, but not in quotes or brackets
  var o=[],s='',at=1,ln=1,q=false,d=0,i,c;text=text.replace(/%%\{[\s\S]*?\}%%/g,function(x){return x.replace(/[^\n]/g,'')}).replace(/^[ \t]*%%[^\n]*/gm,'');
- function end(){if(s.trim())o.push([s.trim(),at]);s='';at=ln;d=0}
+ function end(){if(s.length>8192)oops('This is too large to draw',at);if(s.trim())o.push([s.trim(),at]);if(o.length>MAX_EDGES+1)oops('This is too large to draw',at);s='';at=ln;d=0}
  for(i=0;i<text.length;i++){c=text.charAt(i);if(c==='"')q=!q;if(c==='\n'){ln++;if(!q||text.indexOf('"',i)<0){q=false;end();continue}}else if(!q&&soft){if(/[\[({]/.test(c))d++;else if(/[\])}]/.test(c))d--;else if(c===';'&&d<=0&&!/[#&]#?\w+$/.test(s)){end();continue}}s+=c}
  end();return o}
 function unquote(s){s=(s||'').trim();return /^"[\s\S]*"$/.test(s)?s.slice(1,-1):s}
@@ -286,7 +290,7 @@ function turn(s,z){s=(s||'').toUpperCase();return{TD:'TB',TB:'TB',V:'TB',BT:'BT'
 var OPEN=[['(((',')))','ring'],['([','])','stadium'],['((','))','circle'],['[[',']]','sub'],['[(',')]','cyl'],['{{','}}','hex'],['[/','/]','leanr','\\]','trap'],['[\\','\\]','leanl','/]','trapi'],['(',')','round'],['[',']','rect'],['{','}','diamond'],['>',']','flag']],
  NEW={rect:'rect',rounded:'round',event:'round',stadium:'stadium',pill:'stadium',terminal:'stadium','fr-rect':'sub',subprocess:'sub',subproc:'sub','framed-rectangle':'sub',subroutine:'sub',cyl:'cyl',cylinder:'cyl',database:'cyl',db:'cyl',circle:'circle',circ:'circle','dbl-circ':'ring','double-circle':'ring',diam:'diamond',diamond:'diamond',decision:'diamond',question:'diamond',hex:'hex',hexagon:'hex',prepare:'hex','lean-r':'leanr','lean-right':'leanr','in-out':'leanr','lean-l':'leanl','lean-left':'leanl','out-in':'leanl','trap-b':'trap',trapezoid:'trap',priority:'trap','trap-t':'trapi','inv-trapezoid':'trapi',manual:'trapi',odd:'flag',text:'text',fork:'bar',join:'bar','sm-circ':'start',start:'start',stop:'end','fr-circ':'end','framed-circle':'end',notes:'note',comment:'note'};
 function flowchart(st,room,dir){
- var g={dir:dir,nodes:[],edges:[],boxes:[]},id={},box={},cur=-1,cls={},open1=[],sty=[];
+ var g={dir:dir,nodes:[],edges:[],boxes:[]},id=Object.create(null),box=Object.create(null),cur=-1,cls=Object.create(null),open1=[],sty=[];
  function get(n){if(box[n]!==undefined&&id[n]===undefined)return{f:box[n]};if(id[n]===undefined){id[n]=g.nodes.length;g.nodes.push({name:n,text:n,kind:'rect',box:cur,cls:[],o:{}})}else if(cur>=0&&g.nodes[id[n]].box<0&&!g.nodes[id[n]].set)g.nodes[id[n]].box=cur;return{n:id[n]}}
  function one(s,ln){ // a note at the start of s: its number and the rest
   var m=/^\s*((?:[^\s\[\](){}<>|&;"@:~=,-]|-(?![-.>]))+)/.exec(s),v,r,i,q,t,z,a;if(!m)oops('Something is missing here: \u201c'+(s.trim()||'\u2026').slice(0,40)+'\u201d',ln);
@@ -327,7 +331,7 @@ function flowchart(st,room,dir){
 
 // ---- states
 function states(st,dir){
- var g={dir:dir,nodes:[],edges:[],boxes:[]},id={},box={},cur=-1,up=[],note=null,cls={};
+ var g={dir:dir,nodes:[],edges:[],boxes:[]},id=Object.create(null),box=Object.create(null),cur=-1,up=[],note=null,cls=Object.create(null);
  function get(n,end){var k=n,m=/^(.*?):::([\w-]+)$/.exec(n);if(m){n=k=m[1]}if(n==='[*]'){k=(end?'end ':'start ')+cur}if(box[k]!==undefined&&id[k]===undefined)return-1-box[k];if(id[k]===undefined){id[k]=g.nodes.length;g.nodes.push({text:n,kind:n==='[*]'?end?'end':'start':'round',box:cur,more:[],cls:[]})}if(m)g.nodes[id[k]].cls.push(m[2]);return id[k]}
  each(st,function(x){var s=x[0],ln=x[1],m,i;
   if(note){if(/^end note$/i.test(s)){add(note.of,note.l.join('\n'));note=null}else note.l.push(s);return}
@@ -359,7 +363,7 @@ function table(title,over,parts,o){ // parts: lists of rows, each a list of cell
  return{w:w,h:h,pts:rect(w,h),k:.7,draw:function(x,y){var s='<g transform="translate('+r1(x)+' '+r1(y)+')"><path class="n"'+given(o||{})+' d="'+poly(rect(w,h),6)+'"/>',q=-h/2+hh;
   if(v)s+=words(v,0,-h/2+7+v.h/2,'t l');s+=words(t,0,q-7-t.h/2,'t');each(P,function(p){s+='<path class="i" d="M'+r1(-w/2)+' '+r1(q)+'H'+r1(w/2)+'"/>';each(p.rows,function(r,i){var cx=-w/2+12;each(r,function(c,j){s+=words(c,cx,q+5+21*(i+.5),'t'+(j&&r.length>2&&j>1?' l':''),1);cx+=cols[j]+14})});q+=p.h});return s+'</g>'}}}
 function classes(st,dir){
- var g={dir:dir,nodes:[],edges:[],boxes:[]},id={},K=[],cur=null,box=-1,notes=[],gen=function(s){return s.replace(/~([^~]*)~/g,'<$1>')};
+ var g={dir:dir,nodes:[],edges:[],boxes:[]},id=Object.create(null),K=[],cur=null,box=-1,notes=[],gen=function(s){return s.replace(/~([^~]*)~/g,'<$1>')};
  function get(n){var m=/^(.*?):::([\w-]+)$/.exec(n);if(m)n=m[1];n=n.replace(/^`|`$/g,'');var k=n.replace(/~.*$/,'');if(id[k]===undefined){id[k]=K.length;K.push({name:n,over:'',f:[],m:[],box:box})}else if(/~/.test(n))K[id[k]].name=n;return id[k]}
  function member(k,s){var m=/^<<\s*(.*?)\s*>>$/.exec(s);if(m)k.over='\u00ab'+m[1]+'\u00bb';else{s=gen(s.replace(/[*$]$/,''));(/\)/.test(s)?k.m:k.f).push([s])}}
  each(st,function(x){var s=x[0],ln=x[1],m;
@@ -380,7 +384,7 @@ function classes(st,dir){
  g.nodes=K.map(function(k){var t=table(gen(k.name),k.over,[k.f,k.m].filter(function(l){return l.length}));t.box=k.box;return t});
  each(notes,function(n){var t=node('note',label(n.t,200),{});t.box=n.i<0?-1:K[n.i].box;g.nodes.push(t);if(n.i>=0)g.edges.push({a:n.i,b:g.nodes.length-1,kind:'dot',len:1})});return g}
 function entities(st,dir){
- var g={dir:dir,nodes:[],edges:[],boxes:[]},id={},K=[],cur=null,EL={'|o':'maybe','||':'one','}o':'any','}|':'some'},ER={'o|':'maybe','||':'one','o{':'any','|{':'some'};
+ var g={dir:dir,nodes:[],edges:[],boxes:[]},id=Object.create(null),K=[],cur=null,EL={'|o':'maybe','||':'one','}o':'any','}|':'some'},ER={'o|':'maybe','||':'one','o{':'any','|{':'some'};
  function get(n){var m=/^([^\[]+)\[([\s\S]*)\]$/.exec(n),k=unquote(m?m[1]:n);if(id[k]===undefined){id[k]=K.length;K.push({name:k,r:[]})}if(m)K[id[k]].name=unquote(m[2]);return id[k]}
  function row(s,ln){var m=/^(\S+)\s+(\S+)\s*([A-Z]{2}(?:\s*,\s*[A-Z]{2})*)?\s*("[^"]*")?$/.exec(s);if(!m)oops('I cannot read this: \u201c'+s.slice(0,40)+'\u201d',ln);cur.r.push([m[1].replace(/~([^~]*)~/g,'<$1>'),m[2],[m[3]||'',unquote(m[4]||'')].join(' ').trim()])}
  each(st,function(x){var s=x[0],ln=x[1],m;
@@ -395,8 +399,8 @@ function entities(st,dir){
 
 // ---- who says what to whom
 function sequence(st,room){
- var P=[],id={},O=[],deep=0,m,NUM=false,max,out,groups=[],grp=null;
- function get(n){n=n.trim();if(id[n]===undefined){id[n]=P.length;P.push({text:n})}return id[n]}
+ var P=[],id=Object.create(null),O=[],deep=0,m,NUM=false,max,out,groups=[],grp=null;
+ function get(n){n=n.trim();if(id[n]===undefined){if(P.length>=600)oops('This is too large to draw',1);id[n]=P.length;P.push({text:n})}return id[n]}
  each(st,function(x){var s=x[0],ln=x[1],m,a;
   if(m=/^(?:create\s+)?(participant|actor)\s+([\s\S]+?)(?:@\{[^}]*\})?(?:\s+as\s+([\s\S]+))?$/.exec(s)){a=get(m[2]);if(m[3])P[a].text=unquote(m[3]);P[a].actor=m[1]==='actor';if(grp)grp.p.push(a)}
   else if(m=/^box\b\s*([\s\S]*)$/.exec(s)){grp={p:[],t:m[1],o:{}};m=/^((?:rgb|hsl)a?\([^)]*\)|#?\w+)(?:\s+([\s\S]*))?$/i.exec(m[1]);if(m&&hex(m[1])){grp.t=m[2]||'';grp.o={fill:m[1]}}groups.push(grp)}
@@ -456,7 +460,7 @@ function sequence(st,room){
 function mindmap(text){
  var root=null,stack=[],n=0;each(text.replace(/%%[^\n]*/g,'').split('\n'),function(s,i){if(!i||!s.trim()||/^\s*(:::|::icon)/.test(s))return;var d=/^\s*/.exec(s)[0].replace(/\t/g,'    ').length,t=s.trim(),m,k='round',x;
   each([[/^[^\s(\[{]*\(\(([\s\S]*)\)\)$/,'circle'],[/^[^\s(\[{]*\{\{([\s\S]*)\}\}$/,'hex'],[/^[^\s(\[{]*\)\)([\s\S]*)\(\($/,'hex'],[/^[^\s(\[{]*\)([\s\S]*)\($/,'stadium'],[/^[^\s(\[{]*\[([\s\S]*)\]$/,'rect'],[/^[^\s(\[{]*\(([\s\S]*)\)$/,'round']],function(r){if(!m&&(m=r[0].exec(t))){t=m[1];k=r[1]}});
-  x={d:d,t:unquote(t),k:m?k:'',c:[],i:i+1};if(!root){root=x;stack=[x];return}while(stack.length&&stack[stack.length-1].d>=d)stack.pop();if(!stack.length)oops('A map of thoughts has one beginning; this one stands beside it: \u201c'+t.slice(0,30)+'\u201d',i+1);stack[stack.length-1].c.push(x);stack.push(x)});
+  x={d:d,t:unquote(t),k:m?k:'',c:[],i:i+1};if(!root){root=x;stack=[x];return}while(stack.length&&stack[stack.length-1].d>=d)stack.pop();if(!stack.length)oops('A map of thoughts has one beginning; this one stands beside it: \u201c'+t.slice(0,30)+'\u201d',i+1);if(stack.length>=100)oops('This is too deep to draw',i+1);stack[stack.length-1].c.push(x);stack.push(x)});
  if(!root)oops('Nothing is written here yet',1);
  function prep(x,d){x.lv=d;x.n=node(x.k||(d?d>1?'text':'round':'stadium'),label(x.t,d?160:150,d?d>1?15:FS:18,d<1),{});each(x.c,function(c){prep(c,d+1)});x.tall=Math.max(x.n.h+(d>1?4:12),sum(x.c,function(c){return c.tall}))}
  prep(root,0);var L=[],Rr=[],a=0,b=0,all=sum(root.c,function(c){return c.tall}),e='',o='',B=[0,0,0,0];
@@ -475,6 +479,7 @@ function pie(st,rest){
 
 W.Diagram=draw1;W.Diagram.sums=SUMS;
 function draw1(text,h){
+ if(text.length>MAX_SOURCE)oops('This is too large to draw',1);
  how=h;var title='',room=h.wide||900,st,m,kind,rest,dir,g,d,skip=0,wide=room;text=String(text).replace(/\r/g,'').replace(/\u00a0/g,' ');
  m=/^\s*---\n([\s\S]*?)\n---[ \t]*\n/.exec(text);if(m){skip=m[0].split('\n').length-1;text=text.slice(m[0].length);m=/^title:\s*(.*)$/m.exec(m[1]);if(m)title=unquote(m[1])}
  try{

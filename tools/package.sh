@@ -51,7 +51,7 @@ mkdir "$O/classes" "$O/dex"
 src=src/io/github/mkarpowi/mdink
 if [[ $PLAY == 1 ]]; then
     # Compile an explicit allowlist. No optional integration classes in the store build.
-    sources=("$src"/{Main,Core,Doc,Json,Markdown}.java variants/offline/Features.java)
+    sources=("$src"/{Main,Access,Core,Doc,Json,Markdown}.java variants/offline/Features.java)
     python3 tools/offline.py "$O"
 else
     sources=("$src"/*.java variants/full/Features.java)

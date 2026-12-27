@@ -37,6 +37,34 @@ public class TextTest {
         not("<meta http-equiv=refresh content=0>", "<meta"); not("<base href=//x>", "<base"); not("![x](data:text/html,<script>)", "<img"); not("<svg onload=x><a href=x>t</a></svg>", "svg"); not("<p>a\n<!--\nonclick\n-->b</p>", "onclick"); not("[a](\"onmouseover=x)", "\"onmouseover"); not("$\\href{javascript:x}{y}$ <b title=\"<img src=x onerror=1>\">t</b>", "onerror");
         has("<details><summary>More</summary>\n\nx\n\n</details>", "<details open><summary>More</summary></details>"); has("<p align=\"center\"><b>T</b></p>", "<p class=\"center\"><b>T</b></p>"); has("H<sub>2</sub>O and <kbd>Ctrl</kbd>", "H<sub>2</sub>O and <kbd>Ctrl</kbd>"); has("<div>\n<p>open", "</p></div></div>");
         is("a</div> b</p> c", "<p>a b c</p>"); is("a <b>c", "<p>a <b>c</b></p>"); is("<b>a *b</b> c*", "<p><b>a <em>b c</em></b></p>"); is("x <i><b>y</i> z</b>", "<p>x <i><b>y</b></i> z</p>"); is("- a</ul></li>\n- b", "<ul><li>a</li><li>b</li></ul>"); is("a<br>b<br/>c", "<p>a<br>b<br>c</p>"); is("x <img src=\"https://a/b.png\" alt=\"k\"> y <sup>2</sup>", "<p>x <span class=\"pic\" role=\"link\" data-h=\"https://a/b.png\">k</span> y <sup>2</sup></p>");
+        // A rendered external link and its handoff to Android must agree.
+        for (String url : new String[]{"https://example.org/a?x=1&y=two", "http://localhost:9000/",
+                "HTTPS://example.org/", "https://żółw.pl/Łódź", "https://[::1]:8080/a", "tel:+4812345",
+                "mailto:hello@example.org?subject=Good%20morning"}) {
+            ok("ordinary external address", Markdown.external(url), url);
+        }
+        for (String url : new String[]{null, "", "https:path", "https://", "https:///folder", "https://:443",
+                "https://example.org:65536", "https://name@example.org/", "https://%40example.org/",
+                "https://example.org\\path", "https://site.test/a\nb", "https://example.org/\u202ename",
+                "mailto://example.org", "tel://number", "//example.org", "content://notes/title", "file:///note.md",
+                "https://example.org/" + String.join("", Collections.nCopies(8192, "a"))}) {
+            ok("non-external or invalid address", !Markdown.external(url), url);
+        }
+        is("[empty]()", "<p>empty</p>");
+        is("[file link](<My file.md>)", "<p><a href=\"My file.md\">file link</a></p>");
+        is("[web](https://name@example.org/)", "<p>web</p>");
+        not("![remote](https://name@example.org/x)", "data-h");
+        not("<a data:href='https://example.org/'>caption</a>", "href");
+        not("<img data_src='https://example.org/x' alt='local'>", "data-h");
+        has("<p><a hidden HREF='https://example.org/' title='title'>caption</a></p>", "<a href=\"https://example.org/\" title=\"title\">caption</a>");
+        String reference = "[link][r] ";
+        String longTarget = "https://example.org/" + String.join("", Collections.nCopies(4096, "a"));
+        String repeated = String.join("", Collections.nCopies(300, reference)) + "\n\n[r]: " + longTarget;
+        String bounded = html(repeated);
+        ok("reference destinations have a budget but link text remains", bounded.contains("<a href=")
+                && bounded.contains("link link") && bounded.length() < 1100000, bounded.length());
+        is("[ambiguous](<java script:word>)", "<p>ambiguous</p>");
+        ok("spaces before a header colon", Markdown.title("---\ntitle   : Name\n---").equals("Name"), "");
         // the header
         Markdown.Page p = Markdown.page("---\nid: C1\ntitle: \"The *law*\" and $x$\nlist:\n  - a\n  - b\n---\n\nText.\n", Markdown.Links.NONE);
         ok("header", p.blocks.size() == 2 && p.blocks.get(0).kind.equals("f") && p.blocks.get(0).end == 6 && p.blocks.get(1).start == 8 && p.blocks.get(0).html.contains("<h1 id=") && p.blocks.get(0).html.contains("<dt>list</dt><dd>a, b</dd>"), p.blocks.get(0).html);

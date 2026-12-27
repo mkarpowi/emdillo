@@ -8,6 +8,7 @@ public class Features {
 
     Features(Main app, boolean first) { this.app = app; }
     WebView view() { return new WebView(app); }
+    String cachedModels() { return ""; }
     static void moved(String old, String id) { }
     static void made(String id) { }
     void back() { }

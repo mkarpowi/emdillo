@@ -25,7 +25,7 @@ final class Gpt implements Talk.Mind {
     private final File dir;
     private final List<String[]> models = new ArrayList<>();  // slug, name, whether it can answer quickly, whether it can think longer
     private final List<String[]> open = new ArrayList<>();    // who, what: the talk that is open
-    private String doc = "", with = "";
+    private String doc = "", with = "", conversationOwner = "", modelOwner = "";
     private int turn, era;  // era: whose models they are; it changes when somebody signs out
     private HttpURLConnection line;
 
@@ -35,16 +35,30 @@ final class Gpt implements Talk.Mind {
 
     /** The models that this account has, the best first, as [slug, name]. */
     String models() throws IOException {
+        known(account.history());
+        return cachedModels();
+    }
+
+    /** Settings may read the current list without network I/O or a second disk cache. */
+    String cachedModels() {
         List<Json.Raw> l = new ArrayList<>();
-        for (String[] m : known()) l.add(Json.raw(Json.list(Arrays.asList(m[0], m[1]))));
+        synchronized (models) {
+            if (modelOwner.isEmpty() || !modelOwner.equals(account.history())) return "[]";
+            for (String[] m : models) l.add(Json.raw(Json.list(Arrays.asList(m[0], m[1]))));
+        }
         return Json.list(l);
     }
 
-    private List<String[]> known() throws IOException {
+    private List<String[]> known(String owner) throws IOException {
         int mine;
-        synchronized (models) { if (!models.isEmpty()) return new ArrayList<>(models); mine = era; }
+        synchronized (models) {
+            account.require(owner);
+            if (!owner.equals(modelOwner)) { era++; modelOwner = owner; models.clear(); }
+            if (!models.isEmpty()) return new ArrayList<>(models);
+            mine = era;
+        }
         List<String[]> got = new ArrayList<>();  // without the lock: on a bad connection it can take minutes, and signing out must not wait for it
-        Object l = Json.read(try1("/models")).get("models");
+        Object l = Json.read(try1("/models", owner)).get("models");
         if (l instanceof List) for (Object o : (List<?>) l) {
             Map<?, ?> m = (Map<?, ?>) o;
             String levels = m.get("supported_reasoning_levels") instanceof List ? m.get("supported_reasoning_levels").toString() : "";
@@ -52,15 +66,16 @@ final class Gpt implements Talk.Mind {
         }
         if (got.isEmpty()) throw new IOException("ChatGPT has no model for this account");
         synchronized (models) {
+            account.require(owner);
             if (mine != era) throw new Account.Gone("You are signed out");
             if (models.isEmpty()) models.addAll(got);
         }
         return got;
     }
 
-    private String try1(String path) throws IOException {
-        String k = account.key("");
-        try { return Account.get(account.api + path, k); } catch (Account.Failed e) { if (e.status != 401) throw e; return Account.get(account.api + path, account.key(k)); }
+    private String try1(String path, String owner) throws IOException {
+        String k = account.key("", owner);
+        try { return Account.get(account.api + path, k); } catch (Account.Failed e) { if (e.status != 401) throw e; return Account.get(account.api + path, account.key(k, owner)); }
     }
 
     /** Another account may have other models, and has nothing to do with what was said to this one. */
@@ -92,10 +107,11 @@ final class Gpt implements Talk.Mind {
 
     @Override public void ask(final Talk.Question q, final Talk.Ear ear) {
         final int n;
+        final String owner = account.history();
         synchronized (this) { n = ++turn; }
         Thread t = new Thread("ask") { @Override public void run() {
             String why = "", kind = "";
-            try { if (!answer(q, ear, n)) return; }
+            try { if (!answer(q, ear, n, owner)) return; }
             catch (Account.Gone e) { why = e.getMessage(); kind = "out"; }
             catch (Account.Failed e) { why = plain(e); kind = e.code.equals("subscription_sharing_usage_limit_exceeded") ? "limit" : ""; }
             catch (IOException e) { synchronized (Gpt.this) { if (n != turn) return; } why = e.getMessage() != null && e.getMessage().startsWith("ChatGPT") ? e.getMessage() : "The connection to ChatGPT was lost. Try again"; }
@@ -116,13 +132,15 @@ final class Gpt implements Talk.Mind {
     }
 
     /** False if it was given up meanwhile. */
-    private boolean answer(Talk.Question q, Talk.Ear ear, int n) throws IOException {
+    private boolean answer(Talk.Question q, Talk.Ear ear, int n, String owner) throws IOException {
         String[] m = null;
-        List<String[]> l = known();
+        List<String[]> l = known(owner);
         boolean all = q.all;
         List<Json.Raw> input = new ArrayList<>();
         synchronized (this) {
             if (n != turn) return false;
+            account.require(owner);
+            if (!owner.equals(conversationOwner)) { open.clear(); conversationOwner = owner; }
             for (String[] x : l) if (x[0].equals(q.model)) m = x;
             if (m == null) m = l.get(0);
             int size = q.text.length();
@@ -134,18 +152,19 @@ final class Gpt implements Talk.Mind {
             all |= lacks;
         }
         if (all && !q.all) { ear.again(q.id); return false; }  // it has to be told everything
-        String past = q.all ? past(q.doc) : "", text = past.isEmpty() ? q.text : "What you two have said about this document before, in short:\n<before>\n" + past + "</before>\nThey come back to it with what they have marked now."
+        String past = q.all ? past(q.doc, owner) : "", text = past.isEmpty() ? q.text : "What you two have said about this document before, in short:\n<before>\n" + past + "</before>\nThey come back to it with what they have marked now."
                 + (q.kept == null ? "" : q.kept ? " They kept your last revision." : " They did not keep your last revision.") + "\n\n" + q.text;
         input.add(said("user", text));
         String effort = q.careful ? m[3] : m[2], body = Json.of("model", m[0], "instructions", q.rules, "input", Json.raw(Json.list(input)), "store", false, "stream", true, "reasoning", effort.isEmpty() ? null : Json.raw(Json.of("effort", effort)));
         if (effort.isEmpty()) body = body.replace(",\"reasoning\":null}", "}");
-        String key = account.key(""), reply;
-        try { reply = stream(body, key, q.id, ear, n); }
-        catch (Account.Failed e) { if (e.status != 401) throw e; reply = stream(body, account.key(key), q.id, ear, n); }
+        String key = account.key("", owner), reply;
+        try { reply = stream(body, key, q.id, ear, n, owner); }
+        catch (Account.Failed e) { if (e.status != 401) throw e; reply = stream(body, account.key(key, owner), q.id, ear, n, owner); }
         synchronized (this) {
             if (reply == null || n != turn) return false;
+            account.require(owner);
             open.add(new String[]{"user", text}); open.add(new String[]{"assistant", reply});
-            if (!q.words.isEmpty()) keep(q.doc, q.words, reply);  // here, so that signing out cannot come in between
+            if (!q.words.isEmpty()) keep(q.doc, q.words, reply, owner);  // here, so that signing out cannot come in between
         }
         return true;
     }
@@ -170,7 +189,8 @@ final class Gpt implements Talk.Mind {
     }
 
     /** Reads the answer as it comes. Null if it was given up. */
-    private String stream(String body, String key, int id, Talk.Ear ear, int n) throws IOException {
+    private String stream(String body, String key, int id, Talk.Ear ear, int n, String owner) throws IOException {
+        account.require(owner);
         HttpURLConnection c = Account.open(account.api + "/responses", key);
         synchronized (this) { if (n != turn) return null; line = c; }
         try {
@@ -198,6 +218,7 @@ final class Gpt implements Talk.Mind {
                     String type = String.valueOf(m.get("type"));
                     if (type.equals("response.output_text.delta") || type.equals("response.refusal.delta")) {
                         synchronized (this) { if (n != turn) return null; }
+                        account.require(owner);
                         if (!(m.get("delta") instanceof String)) throw new IOException("Invalid response");
                         String piece = (String) m.get("delta");
                         if (piece.length() > MAX_ANSWER - all.length()) throw tooLong();
@@ -219,16 +240,31 @@ final class Gpt implements Talk.Mind {
 
     // ---- what is remembered of a document
 
-    private String past(String doc) {
-        try { return new String(Files.readAllBytes(new File(dir, doc).toPath()), StandardCharsets.UTF_8); } catch (IOException e) { return ""; }
+    // A logout or switch may be interrupted before obsolete files can be erased.
+    // Bind each summary to the account that wrote it, even across a process restart.
+    private String past(String doc, String owner) {
+        File file = new File(dir, doc);
+        if (file.length() > 48000) return "";
+        try {
+            String s = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String header = "Session " + owner + "\n";
+            if (!s.startsWith(header)) return "";
+            s = s.substring(header.length());
+            return s.length() <= 12000 && s.startsWith("They: ") && s.endsWith("\n") ? s : "";
+        } catch (IOException e) { return ""; }
     }
 
-    private void keep(String doc, String words, String reply) {
+    private void keep(String doc, String words, String reply, String owner) {
         Talk.Answer x = Talk.read(reply, "", true);
-        String s = past(doc) + "They: " + line1(words) + "\nYou: " + (reply.contains("<mdink-") ? "(changed the text) " : "") + line1(x.say) + "\n";
-        while (s.length() > 12000) s = s.substring(s.indexOf("\nThey: ", 1) + 1);
+        String recent = "They: " + line1(words) + "\nYou: " + (reply.contains("<mdink-") ? "(changed the text) " : "") + line1(x.say) + "\n";
+        String s = past(doc, owner) + recent;
+        while (s.length() > 12000) {
+            int next = s.indexOf("\nThey: ", 1);
+            if (next < 0) { s = recent; break; }
+            s = s.substring(next + 1);
+        }
         dir.mkdirs();
-        try { Files.write(new File(dir, doc).toPath(), s.getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { /* then the next talk begins without it */ }
+        try { Files.write(new File(dir, doc).toPath(), ("Session " + owner + "\n" + s).getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { /* then the next talk begins without it */ }
     }
 
     private static String line1(String s) { s = s.replaceAll("\\s+", " ").trim(); return s.length() > 1500 ? s.substring(0, 1500) + "\u2026" : s; }

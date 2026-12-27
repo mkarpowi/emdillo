@@ -22,27 +22,33 @@ import java.util.Set;
 final class Voice {
     static final int ASK = 9;
     private final Activity a; private final Core.Out out; private final Core core;
+    private final Account account;
     private SpeechRecognizer ears;
     private Ears listening;
     private boolean running, closed, asking;
     private TextToSpeech mouth;
     private int hearing, saying;  // the number of the turn; 0: none
-    private String tongue = "";
+    private String tongue = "", owner = "";
     private Runnable first, asked;  // these wait until the mouth is ready: what to say, and which voices there are
     private int mouths, goes;  // the number of the mouth, and of the attempt to speak: later news of an older one does not count
     private String away;  // the language whose voices are being looked after in Android's settings
     private boolean begun, able;  // the mouth has answered; and it can speak
 
-    Voice(Activity a, Core.Out out, Core core) { this.a = a; this.out = out; this.core = core; }
+    Voice(Activity a, Core.Out out, Core core, Account account) { this.a = a; this.out = out; this.core = core; this.account = account; }
 
     boolean can() { return SpeechRecognizer.isRecognitionAvailable(a); }
 
     // ---- listening
 
-    void listen(String lang, int n) {
+    private boolean allowed() {
+        return running && Voices.mayListen(core, owner, account.history());
+    }
+
+    void listen(String lang, int n, String session) {
         if (!running) return;
         if (hearing != 0) deaf();
-        hearing = n; tongue = lang;
+        hearing = n; tongue = lang; owner = session;
+        if (!allowed()) { heard(null, "Voice is off"); return; }
         if (asking) return;
         try {
             if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -68,7 +74,7 @@ final class Voice {
         int n = hearing;
         hearing = 0;
         if (!running || n == 0) return;
-        if (yes) { listen(tongue, n); return; }
+        if (yes) { listen(tongue, n, owner); return; }
         out.event("ear", Json.of("n", n, "end", true, "no", true, "why", "Emdillo may not use the microphone. You can allow it in Android's settings"));  // no: it is not to be tried again by itself
     }
 
@@ -87,6 +93,8 @@ final class Voice {
 
     private void heard(String got, String why) {
         int n = hearing;
+        // A terminal timeout can otherwise send an earlier partial result from the page.
+        if (n != 0 && !allowed()) { got = null; why = "Voice is off"; }
         listening = null;
         hearing = 0;
         if (n != 0) out.event("ear", Json.of("n", n, "got", got, "end", true, "why", why));
@@ -96,7 +104,7 @@ final class Voice {
         private String best(Bundle b) { List<String> l = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); return l == null || l.isEmpty() ? "" : l.get(0); }
 
         @Override public void onPartialResults(Bundle b) {
-            if (listening != this) return;
+            if (listening != this || !allowed()) return;
             String s = best(b);
             if (s != null && !s.isEmpty()) out.event("ear", Json.of("n", hearing, "got", s));
         }

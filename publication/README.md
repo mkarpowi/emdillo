@@ -1,4 +1,4 @@
-# Emdillo 0.4.4 · Google Play release checklist
+# Emdillo 0.4.5 · Google Play release checklist
 
 **Status**  Signed candidate for internal testing. No Play submission, approval or live privacy URL has been confirmed.
 
@@ -6,20 +6,20 @@
 
 | File in the release kit | Use |
 | --- | --- |
-| `emdillo-0.4.4-play.aab` | Upload to the Google Play internal test track. |
-| `emdillo-0.4.4-play.apk` | Install locally to test the offline app built from that bundle. |
+| `emdillo-0.4.5-play.aab` | Upload to the Google Play internal test track. |
+| `emdillo-0.4.5-play.apk` | Install locally to test the offline app built from that bundle. |
 | `listing/en-US/` | Copy the title, descriptions and release notes into Play Console. |
 | [Artwork](art/README.md) | Use the icon and feature graphic. Verify the six previews against Android before supplying screenshots. |
 | [Privacy page](privacy.html) | Host this page at a stable public HTTPS URL before submission. |
-| [Review report](review.md) | Tests, changes and remaining limitations. |
+| [Security review](android-security.md) | Tests, changes and remaining limitations. |
 
-The separate `emdillo-0.4.4-full.apk` includes Talk and microphone support. Keep it out of Play testing and distribution. The offline listing and declarations cover only the offline edition. Adding Talk to Play would require an in-app reporting path for offensive AI responses and a fresh review of its data disclosures, access requirements and content safeguards. See [Google Play's AI policy](https://support.google.com/googleplay/android-developer/answer/13985936).
+The separate `emdillo-0.4.5-full.apk` includes Talk and microphone support. Keep it out of Play testing and distribution. The offline listing and declarations cover only the offline edition. Adding Talk to Play would require an in-app reporting path for offensive AI responses and a fresh review of its data disclosures, access requirements and content safeguards. See [Google Play's AI policy](https://support.google.com/googleplay/android-developer/answer/13985936).
 
 Both APKs have the same Android package and share data. Installing one can replace the other. Save drafts before switching and sign out of Talk first if you want to revoke access. The offline build leaves earlier account data in private storage and cannot sign you out.
 
 ## Before the first upload
 
-- [ ] In Play Console, confirm developer verification, [package registration](https://support.google.com/googleplay/android-developer/answer/16984799) and availability of the package ID in [AndroidManifest.xml](https://github.com/mkarpowi/emdillo/blob/main/AndroidManifest.xml) with version code 20. The installed label is Emdillo. The target is API 36 and the minimum is API 33. Confirm any current [target API requirements](https://support.google.com/googleplay/android-developer/answer/16561298) in Console.
+- [ ] In Play Console, confirm developer verification, [package registration](https://support.google.com/googleplay/android-developer/answer/16984799) and availability of the package ID in [AndroidManifest.xml](https://github.com/mkarpowi/emdillo/blob/main/AndroidManifest.xml) with version code 21. The installed label is Emdillo. The target is API 36 and the minimum is API 33. Confirm any current [target API requirements](https://support.google.com/googleplay/android-developer/answer/16561298) in Console.
 - [ ] Confirm the name and artwork rights in your launch markets. This preparation does not establish trademark clearance.
 - [ ] Choose the developer identity, distribution countries and price. Suggested category is Productivity. Confirm the [public support email](https://support.google.com/googleplay/android-developer/answer/13634081) that will appear in the listing.
 - [ ] Protect updates for existing installations. Compare the **app signing** certificate in Console to the fingerprint below. During initial [Play App Signing setup](https://developer.android.com/studio/publish/app-signing), use Play's guided existing-key flow if you want updates over sideloaded versions. Use the Console's encrypted transfer steps. Keep the keystore and passphrase out of Git, support posts and release files. A separate upload certificate alone cannot preserve update compatibility.

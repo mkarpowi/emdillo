@@ -97,6 +97,7 @@ final class Talk {
     String begin(int a, int z) { return begin(core.turn(), a, z); }
 
     synchronized String begin(int requested, int a, int z) {
+        if ("1".equals(core.get("talk.off"))) return Json.of("no", "Talk is off");
         Core.Passage x = core.passage(requested, a, z);
         if (x == null) return Json.of("no", "This file can only be read");
         p = x; base = now = x.text; focus = part = ""; told = null; open = false; id++; reply.setLength(0); had.clear();
@@ -108,6 +109,7 @@ final class Talk {
     String ask(String text, String who, String focus, String part) { return ask(core.turn(), text, who, focus, part); }
 
     synchronized String ask(int requested, String text, String who, String focus, String part) {
+        if ("1".equals(core.get("talk.off"))) return Json.of("no", "Talk is off");
         if (p == null || open || requested != p.turn || !p.id.equals(core.talkId(requested)) || part == null) return Json.of("no", "One moment");
         if (!who.equals(agent)) { agent = who; told = null; }
         this.focus = focus.trim(); this.part = part.trim(); open = true; again = false; asked = text; base = now; reply.setLength(0); had.clear(); id++;

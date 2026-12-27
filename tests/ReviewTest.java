@@ -101,6 +101,9 @@ public class ReviewTest {
         io.hold = true; for (int i = 0; i < 9; i++) c.check(); ok("checks do not pile up", io.q.size() == 1, io.q.size()); io.run();
         // the window never waits for a long document
         final Core c2 = c; final boolean[] got = {false}; Thread w = new Thread(() -> { c2.get("theme"); got[0] = true; }); synchronized (c2) { w.start(); w.join(1500); } ok("a setting is there at once", got[0], "it waited");
+        listedAndCreated();
+        staleFolders();
+        textAndRecords();
         queuedChanges();
         slowStorage();
         failedDraft();
@@ -111,6 +114,98 @@ public class ReviewTest {
         refreshPage();
         searchAndRendering();
         System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0);
+    }
+
+    static void listedAndCreated() throws Exception {
+        String active = "/n/a.md", other = "/n/b.md", hidden = "/other/c.md";
+        Core c = fresh();
+        disk.put(active, "original"); disk.put(other, "keep"); disk.put(hidden, "unlisted");
+        c.folder("/n", "n"); c.openListed(active); c.edit(0, 0, "original", "draft");
+        int turn = c.turn();
+        c.openListed(hidden); c.openListed(active + "?not-listed"); c.openListed("unsaved:!"); c.openListed(null);
+        ok("the page can open a listed note but cannot ask for another arbitrary address",
+                c.turn() == turn && text(c).equals("draft") && !c.recent().contains(hidden), ev);
+        c.createFromPicker(other, ""); c.createFromPicker(other, active);
+        ok("a nonempty picker result cannot be opened as new or overwritten",
+                c.turn() == turn && text(c).equals("draft") && disk.f.get(other).equals("keep"), ev);
+        c = again(); c.openListed(active);
+        ok("the listed draft survives a rejected copy and a restart", text(c).equals("draft"), ev);
+        disk.f.remove(active); c.open(active); String lost = c.id();
+        c.open(other); c.openListed(lost);
+        ok("the page can reopen a recovery entry", lost.startsWith("unsaved:") && text(c).equals("draft"), ev);
+        disk.put("/copy.md", ""); c.createFromPicker("/copy.md", lost);
+        ok("a new empty destination takes the recovered copy", disk.f.get("/copy.md").equals("draft"), disk.f);
+        disk.put("/fresh.md", ""); c.createFromPicker("/fresh.md", "");
+        ok("a new empty note from the picker is available", c.id().equals("/fresh.md") && text(c).isEmpty(), ev);
+
+        String single = "content://docs/document/f%2Fa.md", tree = "content://docs/tree/f/document/f%2Fa.md";
+        disk.put(single, "original"); c.open(single); c.edit(0, 0, "original", "draft");
+        for (String alias : new String[]{tree + "?source=files", tree + "#item", single + "/", tree + "/?a=b#item"}) {
+            disk.put(alias, ""); ev.clear(); c.createFromPicker(alias, single);
+            ok("an alternate URI still identifies the original document", disk.f.get(alias).isEmpty()
+                    && c.id().equals(single) && ev.toString().contains("different file"), ev);
+        }
+        fresh();
+        disk = new Mem() {
+            @Override public Core.Info make(String folder, String in, String name, boolean dir) {
+                return new Core.Info(other, "b.md", null, 0, 0, true);
+            }
+        };
+        c = again(); disk.put(other, "existing note"); c.folder("/n", "n");
+        File backup = new File(dir, "deleted/77");
+        Files.write(backup.toPath(), "restored".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(backup + ".name").toPath(), "restore.md".getBytes(StandardCharsets.UTF_8));
+        c.restore("77"); c.make("", "new.md", false);
+        ok("a provider reporting zero bytes cannot substitute an existing note for a new file",
+                !c.has() && disk.f.get(other).equals("existing note") && backup.exists(), ev);
+    }
+
+    static void staleFolders() throws Exception {
+        String a = "/n/a.md", image = "/n/pic.png";
+        Core c = fresh();
+        disk.put(a, "# Old\n\n![alt](pic.png)"); disk.put(image, "image"); disk.put("/m/b.md", "# New");
+        c.folder("/n", "n"); c.openListed(a); c.search("Old", 1);
+        disk.walk = new SecurityException("revoked"); ev.clear(); c.folder("/n", "n"); c.search("Old", 2);
+        ok("revoked tree loses its document list, search cache, picture access and location",
+                !c.files().contains(a) && !ev.toString().contains("Old") && c.picture("pic.png") == null
+                && c.get("folder.name").isEmpty() && !c.page(true).contains("/doc/")
+                && text(c).startsWith("# Old") && ev.contains("files"), ev);
+
+        fresh();
+        final List<String> creates = new ArrayList<>();
+        disk = new Mem() {
+            @Override public Core.Info make(String folder, String in, String name, boolean dir) throws IOException {
+                creates.add(folder); return super.make(folder, in, name, dir);
+            }
+        };
+        c = again(); disk.put(a, "# Old"); disk.put("/m/b.md", "# New");
+        c.folder("/n", "n"); ev.clear(); io.hold = true; slow.hold = true;
+        c.make("", "queued", false); c.openListed(a); c.search("New", 7);
+        c.folder("/m", "m");
+        slow.q.removeLast().run(); slow.run(); io.run();
+        ok("queued create, page open and search cannot cross a folder switch",
+                creates.isEmpty() && !c.has() && !ev.toString().contains("found ") && c.files().contains("New"), ev);
+    }
+
+    static void textAndRecords() throws Exception {
+        String a = "/n/text.md", b = "/n/other.md";
+        Core c = fresh(); disk.put(a, "unchanged"); c.open(a);
+        disk.put(b, "x".repeat(8192) + "\0hidden"); ev.clear();
+        c.open(b); c.folder("/n", "n"); c.search("hidden", 7);
+        ok("binary data after a long prefix cannot enter the editor or body search",
+                text(c).equals("unchanged") && !ev.toString().contains("hidden"), ev);
+        ok("an edit cannot make text unreadable on next open",
+                c.edit(0, 0, "unchanged", "bad\0").contains("\"no\"")
+                && c.insert(0, "\0").contains("\"no\"") && text(c).equals("unchanged"), text(c));
+        ok("invalid insertion offsets do not change the document",
+                c.insert(Integer.MAX_VALUE, "x").contains("\"no\"")
+                && c.insert(-2, "x").contains("\"no\"") && text(c).equals("unchanged"), text(c));
+        ok("the page can use the line count to append at the end",
+                !c.insert(1, "more").contains("\"no\"") && text(c).equals("unchanged\n\nmore\n"), text(c));
+        boolean refused = false;
+        try { new Core.Info(a + "\nextra", "text.md", null, 0, 0, false); }
+        catch (IllegalArgumentException expected) { refused = true; }
+        ok("record separators cannot become another stored address", refused, "");
     }
 
     static void queuedChanges() throws Exception {

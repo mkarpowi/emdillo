@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Just enough JSON to talk to the page and to ChatGPT. */
 final class Json {
@@ -63,22 +64,24 @@ final class Json {
     @SuppressWarnings("unchecked") static Map<String, Object> read(String s) {
         Reader r = new Reader(s);
         Object x = r.any(0);
-        if (!(x instanceof Map) || r.next() != 0) throw new IllegalArgumentException("not an object");
+        if (!(x instanceof Map) || r.next() != 0 || r.i != s.length()) throw new IllegalArgumentException("not an object");
         return (Map<String, Object>) x;
     }
 
     private static final class Reader {
-        private final String s; private int i;
+        private static final Pattern NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+        private final String s;
+        private int i, values;
         Reader(String s) { this.s = s; }
 
         /** The next letter that is not a space, or 0 at the end. */
-        char next() { while (i < s.length() && s.charAt(i) <= ' ') i++; return i < s.length() ? s.charAt(i) : 0; }
+        char next() { while (i < s.length() && " \t\r\n".indexOf(s.charAt(i)) >= 0) i++; return i < s.length() ? s.charAt(i) : 0; }
 
         private void need(char c) { if (next() != c) throw new IllegalArgumentException(c + " expected at " + i); i++; }
 
         Object any(int deep) {
             char c = next();
-            if (deep > 50) throw new IllegalArgumentException("too deep");
+            if (deep > 50 || ++values > 100000) throw new IllegalArgumentException("JSON structure too large");
             if (c == '{') {
                 Map<String, Object> m = new HashMap<>();
                 i++;
@@ -86,6 +89,8 @@ final class Json {
                 while (true) {
                     need('"');
                     String k = string();
+                    // Account and model messages must have a single interpretation.
+                    if (m.containsKey(k)) throw new IllegalArgumentException("duplicate JSON key");
                     need(':');
                     m.put(k, any(deep + 1));
                     if (next() == ',') i++; else { need('}'); return m; }
@@ -98,23 +103,38 @@ final class Json {
                 while (true) { l.add(any(deep + 1)); if (next() == ',') i++; else { need(']'); return l; } }
             }
             if (c == '"') { i++; return string(); }
-            for (Object[] w : new Object[][]{{"true", Boolean.TRUE}, {"false", Boolean.FALSE}, {"null", null}}) if (s.startsWith((String) w[0], i)) { i += ((String) w[0]).length(); return w[1]; }
+            if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
+            if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
+            if (s.startsWith("null", i)) { i += 4; return null; }
             int a = i;
             while (i < s.length() && "+-.0123456789eE".indexOf(s.charAt(i)) >= 0) i++;
-            return Double.valueOf(s.substring(a, i));
+            if (i - a > 128 || !NUMBER.matcher(s).region(a, i).matches()) throw new IllegalArgumentException("invalid JSON number");
+            double number = Double.parseDouble(s.substring(a, i));
+            if (!Double.isFinite(number)) throw new IllegalArgumentException("JSON number out of range");
+            return number;
         }
 
         private String string() {
             StringBuilder b = new StringBuilder();
             while (i < s.length()) {
                 char c = s.charAt(i++);
+                if (c < 32) throw new IllegalArgumentException("control in JSON string");
                 if (c == '"') return b.toString();
                 if (c != '\\') { b.append(c); continue; }
                 c = i < s.length() ? s.charAt(i++) : 0;
                 int k = "nrtbf".indexOf(c);
                 if (k >= 0) b.append("\n\r\t\b\f".charAt(k));
-                else if (c == 'u' && i + 4 <= s.length()) { b.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; }
-                else b.append(c);
+                else if (c == 'u' && i + 4 <= s.length()) {
+                    int n = 0;
+                    for (int j = 0; j < 4; j++) {
+                        char h = s.charAt(i++);
+                        int digit = Character.digit(h, 16);
+                        if (h > 127 || digit < 0) throw new IllegalArgumentException("invalid JSON escape");
+                        n = (n << 4) + digit;
+                    }
+                    b.append((char) n);
+                } else if (c == '"' || c == '\\' || c == '/') b.append(c);
+                else throw new IllegalArgumentException("invalid JSON escape");
             }
             throw new IllegalArgumentException("a string without an end");
         }
