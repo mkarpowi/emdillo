@@ -17,7 +17,7 @@ These [interface previews](publication/art/README.md) use the offline editor in 
 | Offline | Editor, search and document tools. No network or microphone permission. | [Offline policy](variants/offline/privacy.txt) |
 | Full | All offline features plus optional Talk with ChatGPT and voice input. | [Full policy](variants/full/privacy.txt) |
 
-Both editions use the same Android package, `io.github.mkarpowi.mdink`, previously named mdink and Inkwell. Installing one edition can replace the other. Save your drafts before switching. To disconnect your ChatGPT account, sign out in the full edition before installing the offline edition.
+Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account, sign out in the full edition before installing the offline edition.
 
 [Build and test](#build-and-test) · [Review of 0.4.4](publication/review.md)
 
@@ -63,7 +63,7 @@ Use Bash, a JDK, AAPT2, zipalign, D8, apksigner, zip and unzip. Set `D8` and `AP
 
 `src/` contains the editor and Android layer. The selected `variants/` directory supplies the native integration and privacy notice. The Play build compiles a limited set of Java files and stages the offline page in a temporary directory. It checks the signed bundle, universal APK, manifest, bytecode and packaged assets before replacing any outputs.
 
-A first full APK build can create a signing key. Play builds require an existing `MDINK_KEY` directory (default `~/.config/mdink`) containing `key.p12` and `pass`, with alias `mdink`. Keep a secure backup outside the project. If Play has a separate registered upload key, set `MDINK_UPLOAD_KEY` to its directory using the same structure. See the [release checklist](publication/README.md).
+The first full APK build can create a signing key. Play builds require an existing directory containing `key.p12` and `pass`. The [packaging script](tools/package.sh) defines the default key directory, signing alias and optional upload key settings. Keep a secure backup outside the project. See the [release checklist](publication/README.md).
 
 ## Licence
 

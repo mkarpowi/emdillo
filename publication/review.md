@@ -1,6 +1,6 @@
 # Release review · Emdillo 0.4.4 (20)
 
-27 December 2026 · Android 13 and later · `io.github.mkarpowi.mdink`
+27 December 2026 · Android 13 and later
 
 ## Findings and changes
 
