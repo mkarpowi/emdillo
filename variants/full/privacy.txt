@@ -31,5 +31,5 @@ Emdillo disables Android cloud backup of its private data. Some devices can stil
 Save any drafts you want to keep. To erase all private app data, clear Emdillo’s storage in Android settings or uninstall it. Manage saved files and copies held by other services separately.
 
 Privacy questions
-Contact the developer, Michał Karpowicz, at https://github.com/mkarpowi/mdink/issues
+Contact the developer, Michał Karpowicz, at https://github.com/mkarpowi/emdillo/issues
 Issues are public. Keep personal details, notes and other sensitive information out of your report.

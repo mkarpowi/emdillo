@@ -44,7 +44,7 @@ Confirm these against every artifact you distribute through Play before attestin
 | Data safety | No user data collected or shared by the app. No app-operated network service, analytics SDK or remote crash reporter. Selected providers may sync files. Users can send content to their chosen clipboard, print service or external app. |
 | Sensitive permissions | No manifest permissions. File and folder grants come from the system picker or other apps. |
 | Content and audience | General-purpose writing tool. Complete the rating questionnaire and select the intended ages and countries in Console. No public user feed, social messaging, marketplace or AI generation in this build. |
-| Support | [Project issues](https://github.com/mkarpowi/mdink/issues) for public, non-sensitive reports. Supply a monitored public support email in Console. |
+| Support | [Project issues](https://github.com/mkarpowi/emdillo/issues) for public, non-sensitive reports. Supply a monitored public support email in Console. |
 
 ## Internal testing before rollout
 
