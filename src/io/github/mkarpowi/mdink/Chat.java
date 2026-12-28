@@ -30,13 +30,15 @@ abstract class Chat implements Talk.Mind {
     private String doc = "", with = "", conversationOwner = "", modelOwner = "";
     private int turn, era;  // era: whose models they are; it changes when somebody signs out
     private HttpURLConnection line;
+    private Talk.Ear ear;    // whoever waits for an answer, and to which question
+    private int asked;
 
     Chat(String name, File dir) { this.name = name; this.dir = dir; }
 
     /** Whose conversation it is: another account has another one. Empty: nobody's. */
     abstract String owner();
     abstract void require(String owner) throws Account.Gone;
-    /** The models of this account, the best first. */
+    /** The models of this account, the best first. The eighth word, if there is one, names those whose place this one has taken. */
     abstract List<String[]> fetch(String owner) throws IOException;
     /** Asks, with stream(). said: who, what; the question is the last. Null if it was given up. */
     abstract String reply(Talk.Question q, String[] model, List<String[]> said, Talk.Ear ear, int n, String owner) throws IOException;
@@ -47,7 +49,7 @@ abstract class Chat implements Talk.Mind {
     abstract String plain(Account.Failed e);
     abstract String kind(Account.Failed e);
 
-    /** The models that this account has, the best first, as [slug, name]. */
+    /** The models that this account has, the best first, as [slug, name], and the slugs of those whose place it has taken, if any. */
     String models() throws IOException {
         known(owner());
         return cachedModels();
@@ -58,9 +60,18 @@ abstract class Chat implements Talk.Mind {
         List<Json.Raw> l = new ArrayList<>();
         synchronized (models) {
             if (modelOwner.isEmpty() || !modelOwner.equals(owner())) return "[]";
-            for (String[] m : models) l.add(Json.raw(Json.list(Arrays.asList(m[0], m[1]))));
+            for (String[] m : models) l.add(Json.raw(Json.list(follows(m) ? Arrays.asList(m[0], m[1], m[7]) : Arrays.asList(m[0], m[1]))));
         }
         return Json.list(l);
+    }
+
+    private static boolean follows(String[] m) { return m.length > 7 && !m[7].isEmpty(); }
+
+    /** The one that was chosen; if a newer one has taken its place, that one; otherwise the first. The page chooses in the same way. */
+    static String[] pick(List<String[]> l, String chosen) {
+        for (String[] m : l) if (m[0].equals(chosen)) return m;
+        for (String[] m : l) if (follows(m) && Arrays.asList(m[7].split(" ")).contains(chosen)) return m;
+        return l.get(0);
     }
 
     private List<String[]> known(String owner) throws IOException {
@@ -82,17 +93,27 @@ abstract class Chat implements Talk.Mind {
     }
 
     /** Another account may have other models, and has nothing to do with what was said to this one. */
-    void forget() {
+    void forget() { forget(""); }
+
+    /** why: what whoever waits for an answer just now is told. Empty: nobody does, or not any more. */
+    void forget(String why) {
         synchronized (models) { era++; models.clear(); }
         HttpURLConnection c;
+        Talk.Ear waits;
+        int question;
         synchronized (this) {
+            waits = ear; question = asked;
             c = cancel();
             open.clear(); doc = "";
             File[] l = dir.listFiles();
             if (l != null) for (File f : l) f.delete();
         }
         if (c != null) c.disconnect();
+        if (waits != null && !why.isEmpty()) waits.done(question, why, "");
     }
+
+    /** Has anything been said here that is still known? */
+    boolean remembers() { String[] l = dir.list(); return l != null && l.length > 0; }
 
     /** The document has another address now; what was said about it stays with it. */
     synchronized void moved(String old, String now) {
@@ -104,14 +125,14 @@ abstract class Chat implements Talk.Mind {
 
     @Override public synchronized void fresh(String doc) { if (doc.equals(this.doc)) open.clear(); new File(dir, doc).delete(); }
 
-    private synchronized HttpURLConnection cancel() { turn++; HttpURLConnection c = line; line = null; return c; }
+    private synchronized HttpURLConnection cancel() { turn++; ear = null; HttpURLConnection c = line; line = null; return c; }
 
     @Override public void stop() { HttpURLConnection c = cancel(); if (c != null) c.disconnect(); }
 
     @Override public void ask(final Talk.Question q, final Talk.Ear ear) {
         final int n;
         final String owner = owner();
-        synchronized (this) { n = ++turn; }
+        synchronized (this) { n = ++turn; this.ear = ear; asked = q.id; }
         Thread t = new Thread("ask") { @Override public void run() {
             String why = "", kind = "";
             try { if (!answer(q, ear, n, owner)) return; }
@@ -119,6 +140,7 @@ abstract class Chat implements Talk.Mind {
             catch (Account.Failed e) { why = plain(e); kind = kind(e); }
             catch (IOException e) { synchronized (Chat.this) { if (n != turn) return; } why = e.getMessage() != null && e.getMessage().startsWith(name) ? e.getMessage() : "The connection to " + name + " was lost. Try again"; }
             catch (RuntimeException e) { why = name + " said something that Emdillo does not understand. Try again"; }
+            synchronized (Chat.this) { if (n == turn) Chat.this.ear = null; }
             ear.done(q.id, why, kind);
         } };
         t.setDaemon(true);
@@ -127,16 +149,13 @@ abstract class Chat implements Talk.Mind {
 
     /** False if it was given up meanwhile. */
     private boolean answer(Talk.Question q, Talk.Ear ear, int n, String owner) throws IOException {
-        String[] m = null;
-        List<String[]> l = known(owner);
+        String[] m = pick(known(owner), q.model);
         boolean all = q.all;
         List<String[]> input = new ArrayList<>();
         synchronized (this) {
             if (n != turn) return false;
             require(owner);
             if (!owner.equals(conversationOwner)) { open.clear(); conversationOwner = owner; }
-            for (String[] x : l) if (x[0].equals(q.model)) m = x;
-            if (m == null) m = l.get(0);
             int size = q.text.length();
             for (String[] x : open) size += x[1].length();
             boolean lacks = !all && (!doc.equals(q.doc) || !with.equals(m[0]) || open.isEmpty() || size > MOST);
@@ -246,5 +265,5 @@ abstract class Chat implements Talk.Mind {
         try { Files.write(new File(dir, doc).toPath(), ("Session " + owner + "\n" + s).getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { /* then the next talk begins without it */ }
     }
 
-    private static String line1(String s) { s = s.replaceAll("\\s+", " ").trim(); return s.length() > 1500 ? s.substring(0, 1500) + "\u2026" : s; }
+    private static String line1(String s) { s = s.replaceAll("\\s+", " ").trim(); return s.length() > 1500 ? Core.first(s, 1500) + "\u2026" : s; }
 }

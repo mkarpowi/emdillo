@@ -428,11 +428,13 @@ function marked(){if(!talk){var c=chosen()||picked1();if(c)begin(c);return}point
 function models(){try{return JSON.parse(App.get('talk.models')||'[]')}catch(e){return[]}}
 function claude(){return App.get('talk.mind')==='claude'}
 function whose(){return claude()?'talk.claude':'talk.with'}
-function whom(){var w=App.get(whose()),l=models();return !l.length||l.some(function(m){return m[0]===w})?w:l[0][0]}
+function whom(){ // the one that was chosen; if a newer one has taken its place, that one; otherwise the first
+ var w=App.get(whose()),l=models();if(!l.length||l.some(function(m){return m[0]===w}))return w;
+ return (l.filter(function(m){return w&&m[2]&&m[2].split(' ').indexOf(w)>=0})[0]||l[0])[0]}
 function agent(){return whom()+'|'+(App.get('talk.answers')||'quick')+(claude()?'|claude':'')}
 function lists(){ // the same choice in the settings and beside the words
  var l=models();$('k-a').hidden=$('m-r').hidden=!l.length;each(['m-a','k-a'],function(i){var e=$(i);e.innerHTML='';each(l,function(m){e.appendChild(choice(m[0],m[1]))});e.value=whom()});
- $('m-k').value=claude()?'claude':'';$('m-in').textContent=claude()?App.account()?'Remove the key':'Add your API key':App.account()?'Sign out'+(App.email()?' '+App.email():''):'Sign in';
+ $('m-k').value=claude()?'claude':'';$('m-in').textContent=claude()?App.kept()?'Remove the key':'Add your API key':App.account()?'Sign out'+(App.email()?' '+App.email():''):'Sign in';$('m-key').hidden=!claude()||!App.kept()||App.account();
  $('k-w').textContent=claude()?'Using your Claude key':'Using ChatGPT plan';$('k-use').className=claude()?'own':'';
  $('m-q').value=App.get('talk.answers')||'quick';l=App.ears()?tongues():[];$('m-v').hidden=l.length<2;$('m-y').innerHTML='';
  each(l,function(t){var n=t;try{n=new Intl.DisplayNames([t],{type:'language'}).of(t.slice(0,2))}catch(e){}$('m-y').appendChild(choice(t,n.charAt(0).toUpperCase()+n.slice(1)))});$('m-y').value=tongue();mouth();locks()}
@@ -493,21 +495,29 @@ function signs(){
  v.hidden=!App.ears();v.lastChild.textContent=speaking?'Speaking':!chat?'Voice':muted?'Mic off':'Listening';v.className=speaking||chat&&!muted?'on':'';
  m.hidden=!chat;$('k-do').className=chat?'vox':'';m.className=muted?'off':'';m.setAttribute('aria-label',muted?'The microphone is off. Turn it on (Ctrl+M)':'The microphone is on. Turn it off (Ctrl+M)');
  l=tongues();$('k-y').textContent=tongue().slice(0,2).toUpperCase();$('k-y').hidden=!chat||l.length<2}
+var warned=null,before=null; // before: who was asked until Claude was chosen, as long as no key has been typed
+function warning(){return !!warned&&!$('say').hidden&&$('say').firstChild===warned}
+function untold(){say('Signed out here, but ChatGPT could not be told. You can disconnect Emdillo in its settings.',[['Open them',function(){App.go(QUOTA)}]],true);warned=$('say').firstChild}
+function news(s,acts){ // it stays until it is read; a warning that it takes the place of comes back after it
+ var w=warning();say(s,w?(acts||[['Got it',function(){}]]).map(function(a){return[a[0],function(){a[1]();untold()}]}):acts,true)}
 function account(x){ // what became of signing in or out
- var g=talk;if(!!x.claude!==claude())return; // of the one that is not asked now
- if(x.coming||x.yet){if(x.claude&&!g)say('Trying the key…');else if(g&&(x.claude||!App.account()))tell(x.claude?'Trying the key…':x.coming?'Signing you in…':'You are not signed in yet.');return}lists();
- if(x.why){if(g){join(!App.account());tell(x.why+'.',true)}else say(x.why+'.',null,true);return}
+ var g=talk,b=before;
+ if(!!x.claude!==claude()){if(!x.claude&&x['in']===false&&!x.told)untold();return} // of the one that is not asked now: only what nobody would find out otherwise
+ if(x.no||x.coming)before=null;
+ if(x.no){if(b&&!App.kept()){mind('');App.set('talk.voiceNotice',b.notice)}return} // no key after all: as it was
+ if(x.coming||x.yet){if(x.claude&&!g){if(!warning())say('Trying the key…')}else if(g&&(x.claude||!App.account()))tell(x.claude?'Trying the key…':x.coming?'Signing you in…':'You are not signed in yet.');return}lists();
+ if(x.why){if(g){if(!App.account())voice(false);join(!App.account());tell(x.why+'.',true)}else news(x.why+'.');return}
  if(x.claude&&!x['in']){if(g)join(true);say('The key is gone from this device, and what you talked about with it. To stop the key itself, delete it at Anthropic.',[['Open the page',function(){App.go(KEYS)}]],true);return}
- if(!x['in']){if(g)join(true);say(x.told?'Signed out. What you talked about is forgotten here.':'Signed out here, but ChatGPT could not be told. You can disconnect Emdillo in its settings.',x.told?null:[['Open them',usage]],true);return}
- if(g){tell('');join(false);listen();if(!chat)$('k-q').focus()}
- if(x.claude){say('Claude answers now. What you ask is billed to your Anthropic account.',[['Got it',function(){}],['See usage',usage]],true);return}
+ if(!x['in']){if(g)join(true);if(x.told)say('Signed out. What you talked about is forgotten here.',null,true);else untold();return}
+ if(g){if(!$('k-join').hidden||$('k-r').className!=='bad')tell('');join(false);listen();if(!chat)$('k-q').focus()} // a question that the new key has put an end to: that stays to be read
+ if(x.claude){news('Claude answers now. What you ask is billed to your Anthropic account.'+(x.anew?' What you talked about with the key before is forgotten here.':''),[['Got it',function(){}],['See usage',usage]]);return}
  if(App.get('talk.hello')!=='1'){App.set('talk.hello','1');say('You’re using your ChatGPT plan. What you ask here counts toward it; you can manage that in ChatGPT’s settings.',[['Got it',function(){}],['Manage usage',usage]],true)}
  else say('Signed in'+(x.email?' as '+x.email:'')+'.')}
-var KEYS='https://platform.claude.com/keys/api-keys';
-function usage(){App.go(claude()?'https://platform.claude.com/spending/billing':'https://chatgpt.com/settings/usage')}
+var KEYS='https://platform.claude.com/keys/api-keys',QUOTA='https://chatgpt.com/settings/usage';
+function usage(){App.go(claude()?'https://platform.claude.com/spending/billing':QUOTA)}
 function signin(other){if(claude()){App.key();return}if(talk)tell('Waiting for you to sign in…');App.signIn(!!other)}
 function mind(w){ // who answers from now on; the new one is told everything, and starts its own conversation
- var g=talk;if(g&&g.open){lists();return}if(claude()!==(w==='claude')){if(g)voice(false);say('');App.mind(w)}lists();App.models();if(g){tell('');$('k-t').className='';join(!App.account())}}
+ var g=talk;if(g&&g.open){lists();return}if(claude()!==(w==='claude')){before=w?{notice:App.get('talk.voiceNotice')}:null;if(g)voice(false);if(!warning())say('');App.mind(w)}lists();App.models();if(g){tell('');$('k-t').className='';join(!App.account())}}
 function with1(w,other){mind(w);if(other||!App.account())signin(other)}
 each(['pill','b-talk'],function(i){$(i).addEventListener('mousedown',function(ev){ev.preventDefault()})});
 on2('pill',function(){var c=chosen()||picked1();if(c)begin(c)});on2('b-talk',function(){if(talk)end(false);else begin(ed&&ed.t.selectionStart===ed.t.selectionEnd?null:chosen()||picked1())});
@@ -517,7 +527,7 @@ $('m-y').addEventListener('change',function(){App.set('talk.tongue',$('m-y').val
 $('m-w').addEventListener('change',function(){var v=$('m-w').value;if(v==='+'){mouth();App.more(tongue())}else{App.set(reads(),v);sample()}});
 on2('m-n',function(){sheet(false);if(doc&&App.fresh(doc.turn)){if(talk)tell('This is a new conversation.');else say('The next Talk about this document starts from nothing.')}});
 on2('k-x',function(){words(null);free()});on2('k-c',function(){var g=talk;g.at=(g.at+1)%g.parts.length;see(g.parts[g.at].e);signs()});
-on2('k-on',function(){with1('')});on2('k-cl',function(){with1('claude')});on2('k-other',function(){with1('',true)});$('m-k').addEventListener('change',function(){mind($('m-k').value);if(claude()&&!App.account())signin()});on2('k-t',usage);on2('m-in',function(){if(App.account()){if(talk)end(false);App.signOut()}else signin()});
+on2('k-on',function(){with1('')});on2('k-cl',function(){with1('claude')});on2('k-other',function(){with1('',true)});$('m-k').addEventListener('change',function(){mind($('m-k').value);if(claude()&&!App.account())signin()});on2('k-t',usage);on2('m-in',function(){if(App.kept()){if(talk)end(false);App.signOut()}else signin()});on2('m-key',function(){signin()});
 on2('k-not',function(){end(false);App.set('talk.off','1');alone();say('Talk is off. Settings can turn it on.')});
 $('m-o').addEventListener('change',function(){App.set('talk.off',$('m-o').value);if(talk&&$('m-o').value)end(false);alone();lists()});
 $('k-q').addEventListener('input',function(){if(chat&&!muted)voice(false);signs()}); // typing: then by hand, unless the microphone is off anyway

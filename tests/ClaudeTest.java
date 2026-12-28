@@ -13,18 +13,20 @@ public class ClaudeTest {
     static int bad;
     static void ok(String what, boolean x, Object got) { if (!x) { bad++; System.out.println("FAIL " + what + "   got: " + got); } else System.out.println("ok   " + what); }
 
-    static final String KEY = "sk-ant-test-0123456789abcdef", OTHER = "sk-ant-test-another-key-9999";
+    static final String KEY = "sk-ant-test-0123456789abcdef", OTHER = "sk-ant-test-another-key-9999", NEXT = "sk-ant-test-the-next-key-0000";  // NEXT: from the same account as KEY
     static HttpServer s; static String at;
-    static final Set<String> good = Collections.synchronizedSet(new HashSet<>(Arrays.asList(KEY, OTHER)));
+    static final Set<String> good = Collections.synchronizedSet(new HashSet<>(Arrays.asList(KEY, OTHER, NEXT)));
     static final List<Map<String, Object>> asked = Collections.synchronizedList(new ArrayList<>());
     static final List<String> heads = Collections.synchronizedList(new ArrayList<>()), lists = Collections.synchronizedList(new ArrayList<>());
     static volatile String fault = "", say = "", end = "end_turn"; static volatile int slow; static volatile boolean gone;
-    static volatile CountDownLatch hold, came;
+    static volatile CountDownLatch hold, came; static volatile String held = "";  // held: only this key waits
+    static volatile boolean newer, nameless;  // a newer Haiku has come; Anthropic does not say whose key it is
 
     static void send(HttpExchange x, int code, String body) throws IOException { byte[] b = body.getBytes("UTF-8"); x.sendResponseHeaders(code, b.length == 0 ? -1 : b.length); if (b.length > 0) x.getResponseBody().write(b); x.close(); }
     static String no(String type, String why) { return Json.of("type", "error", "error", Json.raw(Json.of("type", type, "message", why)), "request_id", "req_1"); }
     static String model(String id, String name, String date, String effort, boolean fallback) {
-        return "{\"type\":\"model\",\"id\":\"" + id + "\",\"display_name\":\"" + name + "\",\"created_at\":\"" + date + "\",\"max_input_tokens\":1000000,\"max_tokens\":128000,\"capabilities\":{\"effort\":" + effort + "}" + (fallback ? ",\"allowed_fallback_models\":[\"claude-opus-4-8\"]" : "") + "}";
+        String line = id.replaceAll("[^a-z]|claude", "");
+        return "{\"lifecycle\":\"" + (line.equals("haiku") && id.contains("-3") ? "retired" : "active") + "\",\"line\":\"" + line + "\",\"type\":\"model\",\"id\":\"" + id + "\",\"display_name\":\"" + name + "\",\"created_at\":\"" + date + "\",\"max_input_tokens\":1000000,\"max_tokens\":128000,\"capabilities\":{\"effort\":" + effort + "}" + (fallback ? ",\"allowed_fallback_models\":[\"claude-opus-4-8\"]" : "") + "}";
     }
     static void event(OutputStream o, String type, String json) throws IOException { o.write(("event: " + type + "\ndata: " + json + "\n\n").getBytes("UTF-8")); o.flush(); }
 
@@ -37,15 +39,16 @@ public class ClaudeTest {
             String beta = x.getRequestHeaders().getFirst("anthropic-beta");
             lists.add(x.getRequestHeaders().getFirst("Authorization") + " " + x.getRequestHeaders().getFirst("anthropic-version") + " " + beta);
             CountDownLatch h = hold;
-            if (h != null) { came.countDown(); try { h.await(6, TimeUnit.SECONDS); } catch (InterruptedException e) { /* */ } }
+            if (h != null && x.getRequestHeaders().getFirst("Authorization").endsWith(held)) { came.countDown(); try { h.await(6, TimeUnit.SECONDS); } catch (InterruptedException e) { /* */ } }
             String a = x.getRequestHeaders().getFirst("Authorization");
             if (a == null || !a.startsWith("Bearer ") || !good.contains(a.substring(7))) { send(x, 401, no("authentication_error", "invalid x-api-key")); return; }
+            if (!nameless) x.getResponseHeaders().set("anthropic-organization-id", a.endsWith(OTHER) ? "org-two" : "org-one");
             if (fault.startsWith("models ")) { send(x, Integer.parseInt(fault.substring(7, 10)), fault.substring(11)); return; }
             if (fault.equals("no beta") && beta != null) { send(x, 400, no("invalid_request_error", "Unexpected value(s) for the `anthropic-beta` header.")); return; }
             boolean f = beta != null;
-            send(x, 200, "{\"data\":[" + String.join(",", model("claude-fable-9", "Claude Fable 9", "2027-03-01T00:00:00Z", all, f), model("claude-haiku-4-5-20251001", "Claude Haiku 4.5", "2025-10-15T00:00:00Z", none, false),
-                    model("claude-opus-8", "Claude Opus 8", "2026-01-01T00:00:00Z", all, f), model("claude-opus-9", "Claude Opus 9", "2027-01-01T00:00:00Z", all, f), model("claude-sonnet-9", "Claude Sonnet 9", "2027-02-01T00:00:00Z", all, f),
-                    model("claude-3-5-haiku-20241022", "Claude Haiku 3.5", "2024-10-22T00:00:00Z", none, false)) + "],\"has_more\":false}");
+            boolean all1 = String.valueOf(x.getRequestURI().getQuery()).contains("lifecycle[]=retired");
+            send(x, 200, "{\"data\":[" + (newer ? model("claude-haiku-9", "Claude Haiku 9", "2027-04-01T00:00:00Z", all, f) + "," : "") + String.join(",", model("claude-fable-9", "Claude Fable 9", "2027-03-01T00:00:00Z", all, f), model("claude-haiku-4-5-20251001", "Claude Haiku 4.5", "2025-10-15T00:00:00Z", none, false),
+                    model("claude-opus-8", "Claude Opus 8", "2026-01-01T00:00:00Z", all, f), model("claude-opus-9", "Claude Opus 9", "2027-01-01T00:00:00Z", all, f), model("claude-sonnet-9", "Claude Sonnet 9", "2027-02-01T00:00:00Z", all, f)) + (all1 ? "," + model("claude-3-5-haiku-20241022", "Claude Haiku 3.5", "2024-10-22T00:00:00Z", none, false) : "") + "],\"has_more\":false}");
         });
         s.createContext("/v1/messages", x -> { try {
             String body = GptTest.read(x.getRequestBody()), a = x.getRequestHeaders().getFirst("Authorization");
@@ -81,9 +84,9 @@ public class ClaudeTest {
 
     /** Stands in for the encrypted file. */
     static final class Box implements Claude.Safe {
-        String s; boolean broken, full;
+        String s; boolean broken, full; int busy;  // busy: so many times it cannot be opened now
         @Override public boolean has() { return s != null; }
-        @Override public String read() throws IOException { if (broken) throw new IOException("The key cannot be read"); return s; }
+        @Override public String read() throws IOException { if (busy > 0) { busy--; throw new IOException("The key cannot be read"); } return broken ? "" : s; }
         @Override public void write(String t) throws IOException { if (full) throw new IOException("This device could not keep the key"); s = t; }
         @Override public void clear() { s = null; }
     }
@@ -110,7 +113,7 @@ public class ClaudeTest {
         String owner = c.owner();
         ok("sent as Anthropic wants it, with the version", lists.get(lists.size() - 1).equals("Bearer " + KEY + " 2026-10-21 server-side-fallback-2026-07-01"), lists.get(lists.size() - 1));
         ok("whose it is does not tell the key", owner.length() == 36 && !owner.contains("sk-"), owner);
-        ok("the newest of each family, Opus first", c.models().equals("[[\"claude-opus-9\",\"Claude Opus 9\"],[\"claude-sonnet-9\",\"Claude Sonnet 9\"],[\"claude-haiku-4-5-20251001\",\"Claude Haiku 4.5\"],[\"claude-fable-9\",\"Claude Fable 9\"]]"), c.models());
+        ok("the newest of each family, Opus first", c.models().equals("[[\"claude-opus-9\",\"Claude Opus 9\",\"claude-opus-8\"],[\"claude-sonnet-9\",\"Claude Sonnet 9\"],[\"claude-haiku-4-5-20251001\",\"Claude Haiku 4.5\",\"claude-3-5-haiku-20241022\"],[\"claude-fable-9\",\"Claude Fable 9\"]]"), c.models());
         Claude again = new Claude(box, talks, at);
         ok("after a restart it is there", again.ready() && again.owner().equals(owner), again.owner());
         ok("the same key once more: the same conversations", enter(again, KEY).equals("true") && again.owner().equals(owner), "");
@@ -134,7 +137,7 @@ public class ClaudeTest {
         core.open(note.toString());
         File past = w.resolve("app/talks-claude").toFile(); Box box = new Box(); Claude c = new Claude(box, past, at);
         Account nobody = new Account(w.resolve("app/chatgpt").toFile(), at, at + "/v1"); Gpt g = new Gpt(nobody, w.resolve("app/talks").toFile());
-        Minds m = new Minds(core, g, c); Talk t = new Talk(core, out, m);
+        Minds m = new Minds(core, out, Runnable::run, g, c); Talk t = new Talk(core, out, m);
         ok("ChatGPT, until somebody chooses", !m.claude() && m.now() == g && !m.ready() && m.owner().isEmpty(), "");
         core.set("talk.voiceNotice", "1"); m.choose("claude");
         ok("Claude is chosen: the voice notice comes again, for it names who hears", m.claude() && m.now() == c && core.get("talk.voiceNotice").isEmpty(), "");
@@ -158,7 +161,8 @@ public class ClaudeTest {
 
         String[][] no = {
             {"http 402 " + no("billing_error", "x"), "no credit", "limit"}, {"http 429 " + no("rate_limit_error", "x"), "reached a limit", "limit"}, {"http 413 " + no("request_too_large", "x"), "smaller passage", ""}, {"http 529 " + no("overloaded_error", "x"), "not available at the moment", ""}, {"http 500 oops", "not available at the moment", ""},
-            {"http 400 " + no("invalid_request_error", "Your credit balance is too low to access the Anthropic API. Go to Plans & Billing."), "Claude: Your credit balance is too low", ""}, {"http 418 {}", "answered with 418", ""},
+            {"http 400 " + no("invalid_request_error", "Your credit balance is too low to access the Anthropic API. Go to Plans & Billing."), "Claude: Your credit balance is too low", "limit"}, {"http 400 " + no("invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."), "regain access on 2027-01-01", "limit"},
+            {"http 400 " + no("invalid_request_error", "You have reached your specified workspace API usage limits."), "workspace API usage limits", "limit"}, {"http 400 " + no("invalid_request_error", "Something else."), "Claude: Something else", ""}, {"http 418 {}", "answered with 418", ""},
             {"stream " + no("overloaded_error", "Overloaded"), "not available at the moment", ""}, {"stream " + no("strange_error", "Odd."), "Claude: Odd", ""}, {"cut", "connection to Claude was lost", ""}};
         t.begin(2, 2);
         for (String[] x : no) { fault = x[0]; say = "<mdink-text>\nAll other.\n</mdink-text>"; String was = t.text(); r = ask(t, "no", "|quick|claude"); ok("told: " + x[1], String.valueOf(r.get("say")).contains(x[1]) && x[2].equals(r.get("kind")) && Boolean.TRUE.equals(r.get("bad")) && t.text().equals(was) && !String.valueOf(r.get("say")).contains("sk-ant"), r); }
@@ -169,7 +173,7 @@ public class ClaudeTest {
         s.createContext("/v1/messages", x -> { x.sendResponseHeaders(200, 0); OutputStream o = x.getResponseBody(); try { event(o, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":" + Json.of("type", "text_delta", "text", big) + "}"); } catch (IOException e) { /* it hung up */ } x.close(); });
         r = ask(t, "too much", "|quick|claude"); ok("a huge answer is stopped", String.valueOf(r.get("say")).contains("Claude sent too much text") && t.text().equals(before), String.valueOf(r.get("say")).length()); say = ""; s.stop(0);
         server(); // a new address: a new connection, the same box
-        Claude c2 = new Claude(box, past, at); m = new Minds(core, g, c2); t = new Talk(core, out, m); t.begin(2, 2);
+        Claude c2 = new Claude(box, past, at); m = new Minds(core, out, Runnable::run, g, c2); t = new Talk(core, out, m); t.begin(2, 2);
         slow = 40; say = String.join(" ", Collections.nCopies(80, "word")); EV.clear(); gone = false; t.ask("long", "|quick|claude", "", ""); Map<String, Object> part = EV.poll(5, TimeUnit.SECONDS);
         ok("it comes bit by bit", part != null && Boolean.FALSE.equals(part.get("done")) && String.valueOf(part.get("say")).startsWith("word"), part); long t0 = System.nanoTime(); t.hush(); ok("Stop is at once", System.nanoTime() - t0 < 300000000L, "");
         for (int i = 0; i < 50 && !gone; i++) Thread.sleep(50); ok("and the line is cut: no more is paid for than was said", gone, "");
@@ -188,5 +192,63 @@ public class ClaudeTest {
         enter(c2, KEY); m.moved("a", "b"); m.fresh("none"); t.begin(2, 2); s.stop(0); r = ask(t, "alone", "|quick|claude"); ok("no network", String.valueOf(r.get("say")).contains("connection to Claude was lost"), r); ok("a new key without a network", enter(c2, OTHER).contains("no connection to Claude") && box.s.endsWith(KEY), box.s);
     }
 
-    public static void main(String[] x) throws Exception { Path w = Files.createTempDirectory("claude"); server(); key(w); talk(Files.createDirectory(w.resolve("t"))); System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0); }
+    // ---- what a review of 0.5.1 found
+
+    /** Everything as the app puts it together, on this device's part of the network. */
+    static final class App {
+        final Box box = new Box(); final File past; final Core core; final Gpt gpt; Claude claude; Minds minds; Talk talk; final Path note, home;
+        final BlockingQueue<String> said = new LinkedBlockingQueue<>(); final Core.Out out = (n, j) -> { if (n.equals("talk")) EV.add(Json.read(j)); else if (n.equals("account") || n.equals("models")) said.add(n + " " + j); };
+        App(Path w) throws Exception {
+            home = Files.createDirectory(w); note = w.resolve("n.md"); Files.write(note, "# T\n\nThe first one.\n".getBytes()); File app = w.resolve("app").toFile(); past = new File(app, "talks-claude"); app.mkdirs();
+            Files.write(new File(app, "chatgpt").toPath(), "{\"email\":\"me@example.com\",\"refresh\":\"r\",\"client\":\"c\",\"sub\":\"s\",\"history\":\"h\"}".getBytes());
+            core = new Core(app, new CoreTest.Files2(w), out, Runnable::run, Runnable::run); core.open(note.toString()); gpt = new Gpt(new Account(new File(app, "chatgpt"), at, at + "/v1"), new File(app, "talks")); start();
+        }
+        void start() { claude = new Claude(box, past, at); minds = new Minds(core, out, Runnable::run, gpt, claude); minds.choose("claude"); talk = new Talk(core, out, minds); said.clear(); }
+        /** The next thing that the page hears about the account, or "" if it hears nothing. */
+        String account(int ms) throws Exception { long end = System.nanoTime() + ms * 1000000L; for (String s; (s = said.poll(Math.max(0, end - System.nanoTime()), TimeUnit.NANOSECONDS)) != null; ) if (s.startsWith("account")) return s; return ""; }
+        String typed(String key) throws Exception { said.clear(); minds.enter(key); account(5000); return account(8000); }
+        int known() { String[] l = past.list(); return l == null ? 0 : l.length; }
+        boolean has(String key) { return box.s != null && box.s.endsWith("\n" + key); }
+        void chat(String q) throws Exception { talk.begin(-1, -1); ask(talk, q, "|quick|claude"); }
+    }
+
+    static void review(Path w) throws Exception {
+        Files.createDirectory(w); App a = new App(w.resolve("refused"));
+        ok("a key: said when it is tried and when it is good", a.typed(KEY).contains("\"in\":true") && a.minds.ready() && a.minds.kept(), ""); a.chat("before"); ok("something to remember", a.known() == 1 && a.claude.remembers(), a.known());
+        good.remove(KEY); a.start(); a.talk.begin(-1, -1); a.minds.names(); String e = a.account(0);
+        ok("refused after a restart: the page hears why, before anything is asked", e.contains("\"claude\":true") && e.contains(Claude.REFUSED) && !a.minds.ready(), e); a.minds.names(); ok("once", a.account(0).isEmpty(), "");
+        Map<String, Object> r = ask(a.talk, "hm", "|quick|claude"); ok("and a question says the same", String.valueOf(r.get("say")).equals(Claude.REFUSED) && "out".equals(r.get("kind")), r);
+        ok("the key and what was said are still here, and can be taken away", a.minds.kept() && a.known() == 1 && a.box.s != null, a.box.s); a.minds.leave();
+        ok("Remove the key removes it, also when it is refused", a.box.s == null && a.known() == 0 && !a.minds.kept() && a.account(0).contains("\"in\":false"), a.box.s); good.add(KEY);
+
+        a = new App(w.resolve("model")); a.typed(KEY); newer = true; a.start(); a.talk.begin(-1, -1); ask(a.talk, "hm", "claude-haiku-4-5-20251001|quick|claude");
+        ok("a newer Haiku has come: it takes the place of the last one, not Opus", last().get("model").equals("claude-haiku-9"), last().get("model")); ask(a.talk, "hm", "claude-3-5-haiku-20241022|quick|claude"); ok("also of one that is retired", last().get("model").equals("claude-haiku-9"), last().get("model"));
+        ok("the page can tell too", a.claude.cachedModels().contains("[\"claude-haiku-9\",\"Claude Haiku 9\",\"claude-haiku-4-5-20251001 claude-3-5-haiku-20241022\"]"), a.claude.cachedModels()); ask(a.talk, "hm", "claude-gone-1|quick|claude"); ok("of no known family: the first", last().get("model").equals("claude-opus-9"), last().get("model")); newer = false;
+
+        a = new App(w.resolve("account")); a.typed(KEY); a.chat("before"); good.remove(KEY); a.minds.now().stop(); a.start(); a.minds.names(); e = a.typed(NEXT);
+        ok("a new key from the same account: the conversations go on", e.contains("\"in\":true") && e.contains("\"anew\":false") && a.known() == 1, e); a.chat("after"); ok("it remembers", all().contains("They: before"), all()); good.add(KEY);
+        e = a.typed(OTHER); ok("from another account: they are gone, and that is said", e.contains("\"anew\":true") && a.known() == 0, e); a.chat("fresh"); ok("nothing of them goes there", !all().contains("before"), all());
+        a = new App(w.resolve("old")); a.typed(KEY); a.chat("before"); a.box.s = a.box.s.replaceFirst(" org-one\n", "\n"); ok("(a key as 0.5.1 kept it)", a.box.s.matches("[0-9a-f-]{36}\n" + KEY), a.box.s); a.start(); String owner = a.claude.owner(); a.minds.names();
+        ok("an old key learns whose it is", a.box.s.equals(owner + " org-one\n" + KEY), a.box.s); e = a.typed(NEXT); ok("and hands its conversations on", a.known() == 1 && a.claude.owner().equals(owner), e);
+        nameless = true; e = a.typed(KEY); ok("not known whose: they are gone, and that is said", e.contains("\"anew\":true") && a.known() == 0, e); nameless = false;
+
+        a = new App(w.resolve("busy")); a.typed(KEY); a.chat("before"); owner = a.claude.owner(); a.start(); a.box.busy = 1;
+        ok("the device cannot open the key just now", !a.minds.ready() && a.minds.kept(), ""); ok("the next time it can", a.minds.ready() && a.claude.owner().equals(owner), a.claude.owner());
+        a.start(); a.box.busy = 1; a.minds.ready(); e = a.typed(KEY); ok("the same key typed again: nothing is lost", e.contains("\"anew\":false") && a.known() == 1 && a.claude.owner().equals(owner), e);
+        a.start(); a.box.busy = 99; e = a.typed(OTHER); ok("while it cannot be opened, nothing takes its place", e.contains("cannot open the key") && a.known() == 1 && a.has(KEY), e); a.box.busy = 0; ok("and it is there afterwards", a.minds.ready() && a.claude.owner().equals(owner), "");
+
+        a.box.full = true; good.remove(KEY); a.minds.names(); e = a.typed(OTHER); ok("a new key that cannot be kept: the old one and the conversations stay", e.contains("could not keep the key") && a.known() == 1 && a.has(KEY) && a.minds.kept(), e); a.box.full = false; good.add(KEY);
+
+        a = new App(w.resolve("slow")); a.said.clear(); came = new CountDownLatch(1); held = KEY; hold = new CountDownLatch(1); long t0 = System.nanoTime(); a.minds.enter(KEY); boolean once = System.nanoTime() - t0 < 1000000000L; came.await(5, TimeUnit.SECONDS);
+        ok("a key on a bad connection: nobody waits for it", once && a.account(1000).contains("\"coming\":true") && a.account(0).isEmpty(), ""); e = a.typed(OTHER); ok("the next key is tried at once, and counts", e.contains("\"in\":true") && a.has(OTHER), e);
+        good.remove(KEY); hold.countDown(); ok("what becomes of the first is of no interest any more", a.account(700).isEmpty() && a.has(OTHER) && a.minds.ready(), a.box.s); good.add(KEY); hold = null; held = "";
+
+        a.talk.begin(-1, -1); slow = 40; say = String.join(" ", Collections.nCopies(80, "word")); EV.clear(); a.talk.ask("long", "|quick|claude", "", ""); Map<String, Object> part = EV.poll(5, TimeUnit.SECONDS); a.typed(KEY); r = done();
+        ok("another key in the middle of an answer: the question ends, and says why", part != null && "The key changed. Ask again".equals(r.get("say")) && Boolean.TRUE.equals(r.get("bad")) && "".equals(r.get("kind")), r); slow = 0; say = ""; r = ask(a.talk, "again", "|quick|claude"); ok("and the next one is answered", String.valueOf(r.get("say")).startsWith("You said: again"), r);
+        a.talk.begin(-1, -1); slow = 20; say = String.join(" ", Collections.nCopies(20, "word")); EV.clear(); a.talk.ask("long", "|quick|claude", "", ""); EV.poll(5, TimeUnit.SECONDS); a.typed(NEXT); r = done(); ok("one from the same account does not disturb it", Boolean.FALSE.equals(r.get("bad")) && String.valueOf(r.get("say")).endsWith("word"), r); slow = 0; say = "";
+
+        ok("Claude has no account name to show", a.minds.email().isEmpty(), a.minds.email()); a.minds.choose(""); ok("ChatGPT has", a.minds.email().equals("me@example.com") && a.minds.kept(), a.minds.email());
+    }
+
+    public static void main(String[] x) throws Exception { Path w = Files.createTempDirectory("claude"); server(); key(w); review(w.resolve("r")); talk(Files.createDirectory(w.resolve("t"))); System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0); }
 }

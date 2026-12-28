@@ -1,4 +1,6 @@
 // Diagrams that are written as text: every kind, what is wrong with them, and how they are seen while reading, writing and talking.
+// mutool counts what is to be thrown away, not how large it is: a long text could fill the memory that it may have, depending on how much else there is. Every line is trimmed, so there it is told to clear up
+var trim0=String.prototype.trim,trims=0;String.prototype.trim=function(){if(++trims%300===0)gc();return trim0.call(this)};
 function dia(s,w){try{return window.Diagram(s,{wide:w||1000,size:function(t,b,i,px){return t.length*px*.45},math:function(){return null},hex:function(c){return({white:'#ffffff',lightblue:'#add8e6',navy:'#000080',purple:'#800080',aqua:'#00ffff'})[String(c).toLowerCase()]||(/^#[0-9a-f]{6}$/i.test(c)?c:/^rgb/.test(c)?'#112233':null)}})}catch(e){return{err:e}}}
 function sound(n,s,k,has1){var r=dia(s),d,t;if(r.err){ok(n,false,r.err.message+' '+(r.err.stack||''));return}d=new Nd(1,'div');t='';try{parse(d,r.svg)}catch(e){t=String(e)}ok(n,!t&&r.kind===k&&r.w>20&&r.h>20&&!/NaN|undefined|Infinity/.test(r.svg)&&(has1||[]).every(function(x){return d.textContent.indexOf(x)>=0}),[t,r.kind,r.w,r.h,(/.{30}(NaN|undefined|Infinity).{10}/.exec(r.svg)||[''])[0],d.textContent])}
 function wrong(n,s,line,re){var e=dia(s).err;ok(n,e&&(line?e.line===line:true)&&(!re||re.test(e.message)),e?[e.line,e.message]:'no error')}

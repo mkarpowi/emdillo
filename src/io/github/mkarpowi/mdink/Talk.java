@@ -48,8 +48,8 @@ final class Talk {
     private String base, now, focus, part, told, asked = "", agent = "";
     private int id, turn;
     private boolean open, again;
-    private Boolean kept;  // what became of the last revision, until the agent is told
-    private String keptOf = "";
+    private String author = "";  // whose revision it is that waits to be kept or not
+    private final Map<List<String>, Boolean> kept = new HashMap<>();  // whose, of which document: what became of the last revision, until its author is told
     private final StringBuilder reply = new StringBuilder();
     private long shown;
     private Map<String, String> had = new HashMap<>();
@@ -87,7 +87,7 @@ final class Talk {
         String doc = core.talkId(requested);
         if (doc == null || open) return false;
         mind.fresh(key(doc)); told = null;
-        if (doc.equals(keptOf)) kept = null;
+        for (java.util.Iterator<List<String>> i = kept.keySet().iterator(); i.hasNext(); ) if (i.next().get(1).equals(doc)) i.remove();
         return true;
     }
 
@@ -100,7 +100,7 @@ final class Talk {
         if ("1".equals(core.get("talk.off"))) return Json.of("no", "Talk is off");
         Core.Passage x = core.passage(requested, a, z);
         if (x == null) return Json.of("no", "This file can only be read");
-        p = x; base = now = x.text; focus = part = ""; told = null; open = false; id++; reply.setLength(0); had.clear();
+        p = x; base = now = x.text; focus = part = author = ""; told = null; open = false; id++; reply.setLength(0); had.clear();
         return Json.of("a", p.a, "z", p.z, "linked", mind.ready());
     }
 
@@ -117,11 +117,14 @@ final class Talk {
         return Json.of("id", id);
     }
 
+    /** Who is asked now, as the page calls it: nothing for ChatGPT. */
+    private String who() { String[] w = agent.split("\\|", -1); return w.length > 2 ? w[2] : ""; }
+
     private void send(String text) {
         String[] w = (agent + "|").split("\\|", -1);
         Question q = new Question();
         q.id = id; q.doc = key(p.id); q.model = w[0]; q.careful = w[1].equals("careful"); q.words = again ? "" : asked; q.all = told == null;
-        if (q.all) { if (p.id.equals(keptOf)) q.kept = kept; kept = null; }
+        if (q.all) q.kept = kept.remove(Arrays.asList(who(), p.id));
         q.text = said(text); told = now;
         mind.ask(q, ear);
     }
@@ -157,6 +160,7 @@ final class Talk {
             if (why.isEmpty() && x.cut) why = "The answer was cut short; your text is as it was";
             if (why.isEmpty() && x.lost != null) why = "The change could not be placed; your text is as it was. Try again, or mark a smaller passage";
             now = !why.isEmpty() || x.text == null ? base : x.text;
+            if (!now.equals(base)) author = who();
             told = why.isEmpty() ? now : null;
             open = false;
             s = state(true, why, kind, x);
@@ -166,7 +170,7 @@ final class Talk {
 
     /** Stops an answer that is on its way. The text is as it was before the question. */
     String hush() {
-        synchronized (this) { id++; if (open) { open = false; now = base; } else if (p != null && !now.equals(p.text)) { kept = false; keptOf = p.id; } told = null; had.clear(); }  // what was on its way to the page may not have arrived
+        synchronized (this) { id++; if (open) { open = false; now = base; } else if (p != null && !now.equals(p.text)) kept.put(Arrays.asList(author, p.id), false); told = null; had.clear(); }  // what was on its way to the page may not have arrived
         mind.stop();
         return state(true, "Stopped.", "", null);
     }
@@ -176,7 +180,7 @@ final class Talk {
         Core.Passage x; String t;
         synchronized (this) { if (p == null || open) return Json.of("no", "One moment"); x = p; t = now; }
         String r = core.keep(x, t);
-        synchronized (this) { if (!r.startsWith("{\"no\"")) { p = null; kept = true; keptOf = x.id; } }
+        synchronized (this) { if (!r.startsWith("{\"no\"")) { p = null; kept.put(Arrays.asList(author, x.id), true); } }
         return r;
     }
 

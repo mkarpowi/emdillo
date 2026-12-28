@@ -14,6 +14,7 @@ final class Gpt extends Chat {
     Gpt(Account account, File dir) { super("ChatGPT", dir); this.account = account; }
 
     @Override public boolean ready() { return account.ready(); }
+    String email() { return account.email(); }
     @Override String owner() { return account.history(); }
     @Override void require(String owner) throws Account.Gone { account.require(owner); }
 

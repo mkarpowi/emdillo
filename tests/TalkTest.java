@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /** Talking a text through: the comparison, the answers, the document, the voices. */
 public class TalkTest {
@@ -129,5 +130,35 @@ public class TalkTest {
         ok("nothing left to say", Voices.until(text, at) == at, at);
     }
 
-    public static void main(String[] a) throws Exception { compare(); document(); seen(); answers(); voices(); System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0); }
+    /** What became of a revision is told to whoever wrote it. */
+    static void authors() throws Exception {
+        Path w = Files.createTempDirectory("authors"), n = w.resolve("n.md"), o = w.resolve("o.md"); Files.write(n, "One.\n".getBytes()); Files.write(o, "Other.\n".getBytes());
+        final List<Talk.Question> asked = new ArrayList<>();
+        Core core = new Core(w.resolve("app").toFile(), new CoreTest.Files2(w), (x, j) -> { }, Runnable::run, Runnable::run); core.open(n.toString());
+        Talk t = new Talk(core, (x, j) -> { }, new Talk.Mind() {
+            @Override public boolean ready() { return true; } @Override public void stop() { } @Override public void fresh(String doc) { }
+            @Override public void ask(Talk.Question q, Talk.Ear e) { asked.add(q); if (q.words.startsWith("to ")) e.hear(q.id, "<mdink-text>\n" + q.words.substring(3) + "\n</mdink-text>"); else e.hear(q.id, "Well."); e.done(q.id, "", ""); }
+        });
+        String gpt = "gpt-9|quick", claude = "claude-opus-9|quick|claude"; Supplier<Boolean> told = () -> asked.get(asked.size() - 1).kept;
+        t.begin(-1, -1); t.ask("to Two.", claude, "", ""); t.hush(); t.begin(-1, -1); t.ask("to Three.", gpt, "", "");
+        ok("ChatGPT does not hear that Claude's revision was not kept", told.get() == null, told.get()); t.keep(); t.begin(-1, -1); t.ask("hm", claude, "", "");
+        ok("Claude does, whatever became of another one since", Boolean.FALSE.equals(told.get()), told.get()); t.hush(); t.begin(-1, -1); t.ask("hm", gpt, "", ""); ok("and ChatGPT hears that its own was", Boolean.TRUE.equals(told.get()), told.get()); t.hush(); t.begin(-1, -1); t.ask("hm", gpt, "", ""); ok("once", told.get() == null, told.get());
+        t.ask("to Four.", claude, "", ""); t.ask("hm", gpt, "", ""); t.keep(); t.begin(-1, -1); t.ask("hm", gpt, "", ""); ok("whoever only answered in between did not write it", told.get() == null, told.get()); t.hush(); t.begin(-1, -1); t.ask("hm", claude, "", ""); ok("whoever wrote it did", Boolean.TRUE.equals(told.get()), told.get());
+        t.ask("to Five.", claude, "", ""); t.keep(); core.open(o.toString()); t.begin(-1, -1); t.ask("hm", claude, "", ""); ok("nothing about it in another document", told.get() == null, told.get()); t.hush(); core.open(n.toString()); t.fresh(); t.begin(-1, -1); t.ask("hm", claude, "", ""); ok("nor in a new conversation", told.get() == null, told.get());
+    }
+
+    /** Half an emoji is no text: Anthropic refuses the whole question. */
+    static void halves() throws Exception {
+        Path w = Files.createTempDirectory("halves"), n = w.resolve("n.md"); Core core = new Core(w.resolve("app").toFile(), new CoreTest.Files2(w), (x, j) -> { }, Runnable::run, Runnable::run); int bad = 0, near = 0;
+        for (int i = 0; i < 4; i++) {
+            String some = String.join("", Collections.nCopies(900, "\ud83d\ude42")), a = some + "xxx".substring(0, i % 2) + String.join("", Collections.nCopies(i / 2, "y")), z = "xyz".substring(0, i) + some;
+            Files.write(n, (a + "\n\nmiddle\n\n" + z + "\n").getBytes("UTF-8")); core.close(); core.open(n.toString()); Core.Passage p = core.passage(2, 2);
+            if (!p.text.equals("middle") || !a.endsWith(p.before.trim()) || !z.startsWith(p.after.trim())) bad++; if (p.before.length() >= 1499 && p.after.length() >= 999 && p.before.length() <= 1500 && p.after.length() <= 1000) near++;
+            for (String s : new String[]{p.before, p.after}) if (!s.equals(new String(s.getBytes("UTF-8"), "UTF-8"))) bad++;
+        }
+        ok("the text around a passage is not cut through an emoji", bad == 0 && near == 4, bad + " " + near);
+        ok("the limits hold otherwise", Core.first("abc", 2).equals("ab") && Core.last("abc", 2).equals("bc") && Core.first("ab", 2).equals("ab") && Core.last("", 2).isEmpty(), "");
+    }
+
+    public static void main(String[] a) throws Exception { compare(); document(); seen(); answers(); authors(); halves(); voices(); System.out.println("BAD " + bad); System.exit(bad > 0 ? 1 : 0); }
 }

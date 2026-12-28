@@ -201,9 +201,13 @@ final class Core {
 
     // A heading may be the entire file. Bound only the labels cached for lists.
     private static String shortTitle(String s) {
-        if (s.length() > 256) s = s.substring(0, Character.isHighSurrogate(s.charAt(255)) ? 255 : 256) + "…";
+        if (s.length() > 256) s = first(s, 256) + "…";
         return flat(s);
     }
+
+    /** At most so many letters from the beginning, or from the end. An emoji is two of them, and half of one is no text: nobody can be sent it. */
+    static String first(String s, int most) { return s.length() <= most ? s : s.substring(0, Character.isHighSurrogate(s.charAt(most - 1)) ? most - 1 : most); }
+    static String last(String s, int most) { int i = s.length() - most; return i <= 0 ? s : s.substring(Character.isLowSurrogate(s.charAt(i)) ? i + 1 : i); }
 
     // ---- opening
 
@@ -528,8 +532,8 @@ final class Core {
         for (Markdown.Block b : all) if (b.start <= p.z && b.end >= p.a) p.blocks.add(b);
         p.text = doc.source(p.a, p.z);
         p.title = Markdown.title(p.all); if (p.title.isEmpty()) p.title = at.name;
-        p.before = p.a == 0 ? "" : doc.source(Math.max(0, p.a - 60), p.a - 1); if (p.before.length() > 1500) p.before = p.before.substring(p.before.length() - 1500);
-        p.after = p.z == doc.size() - 1 ? "" : doc.source(p.z + 1, Math.min(doc.size() - 1, p.z + 40)); if (p.after.length() > 1000) p.after = p.after.substring(0, 1000);
+        p.before = p.a == 0 ? "" : last(doc.source(Math.max(0, p.a - 60), p.a - 1), 1500);
+        p.after = p.z == doc.size() - 1 ? "" : first(doc.source(p.z + 1, Math.min(doc.size() - 1, p.z + 40)), 1000);
         return p;
     }
 

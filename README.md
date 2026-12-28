@@ -19,7 +19,7 @@ These [interface previews](publication/art/README.md) use the offline editor in 
 
 Both editions share the same Android package. Installing one replaces the other. Save your drafts before switching. To disconnect your ChatGPT account or remove your Claude key, do so in the full edition before installing the offline edition.
 
-[Download Emdillo 0.5.1 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.5.1/emdillo-0.5.1.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.5.1) · [Security review](publication/android-security.md) · [Build and test](#build-and-test)
+[Download Emdillo 0.5.1 for Android](https://github.com/mkarpowi/emdillo/releases/download/v0.5.1/emdillo-0.5.1.apk) · [Release notes](https://github.com/mkarpowi/emdillo/releases/tag/v0.5.1) · [Security review of 0.4.5](publication/android-security.md) · [Build and test](#build-and-test)
 
 ## Reading and writing
 
@@ -46,11 +46,11 @@ You choose who answers, and can change it in Settings at any time:
 
 If you do not want either, **Leave it out** takes it off the screen, and Settings can bring it back.
 
-Each document has a conversation of its own, which goes on when you come back to it, also another day: "as I said about the introduction" works. **Settings** (the sliders at the top) has who answers, your account and **Sign out** or **Remove the key**, the model, from the list that ChatGPT or Claude gives for your account, quick or careful answers, the language you speak, the voice that reads to you, and **Start a new conversation**.
+Each document has a conversation of its own, which goes on when you come back to it, also another day: "as I said about the introduction" works. A new Claude key from the same Anthropic account goes on with them; one from another account, or from one that Emdillo cannot tell, starts anew. **Settings** (the sliders at the top) has who answers, your account and **Sign out** or **Remove the key** (and **Enter a new key**, when Anthropic does not accept yours any more), the model, from the list that ChatGPT or Claude gives for your account, quick or careful answers, the language you speak, the voice that reads to you, and **Start a new conversation**.
 
 To speak, tap **Voice** and review the first-use notice. Each new conversation waits for a new tap. Spoken questions go to ChatGPT or Claude automatically with the note. "Keep it", "go back", "read it", "mute" and "stop" are for Emdillo itself; the microphone button turns it off at once. The voices are those of your device, and each is heard when you choose it; **More voices** opens Android's own page, where others can be downloaded. One marked "uses the internet" sends the words it reads to its maker.
 
-What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI or to Anthropic, whichever you chose, under your own account and its settings; Emdillo asks OpenAI not to store the answers. Emdillo makes no other connection, and the page that shows your documents is kept off the network. Emdillo never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your Claude key is encrypted with a key that Android guards, and neither the page nor the logs ever see it. Your words and the answers are kept there too, for each document, shortened and without the document, ChatGPT's apart from Claude's, and are deleted when you sign out or remove the key. Speech is turned into text by the device's own speech service, which may be an online one.
+What goes where: when you ask something, and only then, the marked passage and, for context, the note it is in go to OpenAI or to Anthropic, whichever you chose, under your own account and its settings; Emdillo asks OpenAI not to store the answers. Emdillo makes no other connection, and the page that shows your documents is kept off the network. Emdillo never sees your password; the keys it gets instead are kept in its private folder, and signing out takes them back. Your Claude key is encrypted with a key that Android guards, and neither the page nor the logs ever see it. Your words and the answers are kept there too, for each document, shortened and without the document, ChatGPT's apart from Claude's, and are deleted when you sign out, remove the key or enter one from another account. Speech is turned into text by the device's own speech service, which may be an online one.
 
 ## Keyboard shortcuts
 
@@ -64,7 +64,7 @@ In the full APK, Ctrl+K opens Talk, Ctrl+Enter keeps a revision and Ctrl+M toggl
     PLAY=1 ANDROID_JAR=/path/to/android-33/android.jar ./build.sh  # offline out/emdillo.aab and out/emdillo-play.apk
     tests/run.sh OUT [list-of-markdown-files]                   # the core, on a JDK
     tests/play.sh OUT                                          # offline assets after tests/run.sh
-    tests/page.sh OUT t_read.js                                 # the page, in mutool; also t_files.js, t_panel.js, t_diagram.js, t_write.js, t_talk.js, t_fix.js, t_again.js, t_again2.js, t_random.js, t_real.js
+    tests/page.sh OUT t_read.js                                 # the page, in mutool; also t_files.js, t_panel.js, t_diagram.js, t_write.js, t_talk.js, t_claude.js, t_fix.js, t_again.js, t_again2.js, t_random.js, t_real.js
 
 Use Bash, a JDK, AAPT2, zipalign, D8, apksigner, zip and unzip. Set `D8` and `APKSIGNER` to the corresponding JARs outside Termux. Play builds also use Python 3 and a digest-checked Google bundletool 1.18.3. Set `BUNDLETOOL` to the local JAR or allow the script to fetch it. Run the page tests with MuPDF’s `mutool` and an absolute output directory.
 

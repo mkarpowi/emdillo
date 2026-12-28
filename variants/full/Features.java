@@ -42,7 +42,8 @@ public class Features {
     private static Gpt gpt;
     private static Claude claude;
     private static Minds minds;
-    private static Executor away, asks;  // for what goes over the network: signing in, and which models there are
+    private static Executor away;  // for what goes over the network: signing in to ChatGPT
+    private AlertDialog asking;    // for the key
 
     Features(Main app, boolean first) {
         this.app = app;
@@ -52,11 +53,11 @@ public class Features {
             account = new Account(new File(home, "chatgpt"), "https://auth.openai.com", "https://api.openai.com/v1");
             gpt = new Gpt(account, new File(home, "talks"));
             claude = new Claude(new Vault(new File(home, "claude")), new File(home, "talks-claude"), "https://api.anthropic.com");
-            minds = new Minds(core, gpt, claude);
+            minds = new Minds(core, OUT, Executors.newSingleThreadExecutor(), gpt, claude);
             talk = new Talk(core, OUT, minds);
             if (core.get("talk.anew").matches("[0-9a-f]{32}")) gpt.fresh(core.get("talk.anew"));  // asked for in 0.2.2, and not done yet
             core.set("talk.anew", "");
-            away = Executors.newSingleThreadExecutor(); asks = Executors.newSingleThreadExecutor();
+            away = Executors.newSingleThreadExecutor();
             if (!core.get("talk.models").isEmpty()) { core.set("talk.models", ""); core.flush(); }
             if (!account.ready()) for (String k : new String[]{"code", "with", "agent"}) core.set("talk." + k, "");
         }
@@ -88,7 +89,7 @@ public class Features {
                     @Override public void coming() { OUT.event("account", Json.of("coming", true)); }
                     @Override public void in(String email) {
                         if (other) { gpt.forget(); core.set("talk.with", ""); core.flush(); }
-                        OUT.event("account", Json.of("in", true, "email", email)); shut(); names();
+                        OUT.event("account", Json.of("in", true, "email", email)); shut(); minds.names();
                     }
                     @Override public void not(String why) { OUT.event("account", Json.of("why", why)); shut(); }
                 }));
@@ -134,7 +135,7 @@ public class Features {
 
     /** Android's own dialog: the page never sees the key, nor does a picture of the screen. */
     private void askKey() {
-        if (app != now || app.isFinishing()) return;
+        if (app != now || app.isFinishing() || asking != null && asking.isShowing()) return;
         final EditText e = new EditText(app);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -147,9 +148,12 @@ public class Features {
         box.addView(e);
         AlertDialog d = new AlertDialog.Builder(app).setTitle("Use Claude")
                 .setMessage("1. Tap Get a key. On Anthropic\u2019s page tap Create key, then Somewhere else.\n2. Name it Emdillo. For Scope pick one workspace, not Organization.\n3. Copy the key, come back and paste it here.\n\n"
-                        + "What you ask, and this note with it, then goes to Anthropic and is billed to your account there. Max, Ultra and Team plans include monthly API credits. The key stays on this device, encrypted.")
-                .setView(box).setNeutralButton("Get a key", null).setNegativeButton("Cancel", null)
-                .setPositiveButton("Use this key", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface x, int i) { enter(e.getText().toString()); } }).create();
+                        + "What you ask, and this note with it, then goes to Anthropic and is billed to your account there. Max, Ultra and Team plans include monthly API credits. The key stays on this device, encrypted."
+                        + (claude.remembers() ? "\n\nWith a key from another Anthropic account, what you and Claude have talked about until now is forgotten." : ""))
+                .setView(box).setNeutralButton("Get a key", null).setNegativeButton("Cancel", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface x, int i) { x.cancel(); } })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() { @Override public void onCancel(DialogInterface x) { OUT.event("account", Json.of("claude", true, "no", true)); } })  // also by Back, or a tap beside it
+                .setPositiveButton("Use this key", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface x, int i) { minds.enter(e.getText().toString()); } }).create();
+        asking = d;
         if (d.getWindow() != null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         d.show();
         d.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {  // the dialog waits
@@ -158,34 +162,10 @@ public class Features {
         } });
     }
 
-    private static void enter(final String key) {
-        OUT.event("account", Json.of("claude", true, "coming", true));
-        away.execute(new Runnable() { @Override public void run() {
-            try { if (claude.enter(key)) { OUT.event("account", Json.of("claude", true, "in", true)); names(); } }
-            catch (IOException | RuntimeException e) { OUT.event("account", Json.of("claude", true, "why", Core.why(e))); }
-        } });
-    }
-
-    private static void startLeave() {
-        new Thread("sign-out") { @Override public void run() {
-            claude.leave();
-            core.set("talk.claude", ""); core.flush();
-            OUT.event("models", "null");
-            OUT.event("account", Json.of("claude", true, "in", false));
-        } }.start();
-    }
+    private static void startLeave() { new Thread("sign-out") { @Override public void run() { minds.leave(); } }.start(); }
 
     /** Which models there are for this account. */
     String cachedModels() { return minds.now().cachedModels(); }
-
-    private static void names() {
-        if (minds.ready()) asks.execute(new Runnable() { @Override public void run() {
-            try {
-                minds.now().models();
-                OUT.event("models", "null");
-            } catch (IOException | RuntimeException e) { /* then those that are known */ }
-        } });
-    }
 
     // talking about the text
     @JavascriptInterface public String talk(int turn, int a, int z) { return talk.begin(turn, a, z); }
@@ -193,13 +173,14 @@ public class Features {
     @JavascriptInterface public String hush() { return talk.hush(); }
     @JavascriptInterface public String keep() { return talk.keep(); }
     @JavascriptInterface public String where() { return talk.where(); }
-    @JavascriptInterface public void models() { names(); }
+    @JavascriptInterface public void models() { minds.names(); }
     @JavascriptInterface public boolean fresh(int turn) { return talk.fresh(turn); }
     @JavascriptInterface public String now() { return talk.text(); }
     @JavascriptInterface public boolean account() { return minds.ready(); }
+    @JavascriptInterface public boolean kept() { return minds.kept(); }
     @JavascriptInterface public void mind(String who) { minds.choose(who); }
     @JavascriptInterface public void key() { hand.post(new Runnable() { @Override public void run() { askKey(); } }); }
-    @JavascriptInterface public String email() { return account.email(); }
+    @JavascriptInterface public String email() { return minds.email(); }
     @JavascriptInterface public void signIn(boolean other) { startSignIn(other); }
     @JavascriptInterface public void signOut() { if (minds.claude()) startLeave(); else startSignOut(); }
     @JavascriptInterface public boolean ears() { return voice.can(); }

@@ -1,6 +1,6 @@
 Emdillo privacy policy
 
-Full edition · Updated 27 December 2026
+Full edition · Updated 28 December 2026
 
 Editing on your device
 Emdillo edits Markdown without an account. It sends no notes, usage data or crash reports to the developer. It contains no ads or analytics. Optional Talk and voice features use the services described below.
@@ -15,7 +15,7 @@ Optional ChatGPT sign-in
 You sign in with OpenAI in your browser. Emdillo uses an installation identifier and stores account identifiers, email and tokens in private app storage to recognize your account and keep you signed in. It connects to OpenAI over HTTPS to authorize access, refresh tokens and check available models.
 
 Optional Claude access
-Instead of ChatGPT you can use Claude with an Anthropic API key of your own. You enter the key in an Android dialog. Emdillo encrypts it with a key held by Android’s keystore, stores it in private app storage and sends it only to Anthropic, over HTTPS, to check it, list available models and answer you. Anthropic bills your account there for what you ask.
+Instead of ChatGPT you can use Claude with an Anthropic API key of your own. You enter the key in an Android dialog. Emdillo encrypts it with a key held by Android’s keystore, stores it in private app storage and sends it only to Anthropic, over HTTPS, to check it, list available models and answer you. With the key it stores the identifier of your Anthropic organization, to recognize a later key from the same account. Anthropic bills your account there for what you ask.
 
 What Talk sends
 When you ask for help, Emdillo sends the service you chose, OpenAI for ChatGPT or Anthropic for Claude, your question, document title, passage, highlights and context over HTTPS. Even if you select only a few words, the context can include the entire note. Requests can include past exchanges, a saved summary and whether you kept a revision. Emdillo requests that OpenAI disable response storage. Each service’s own retention rules still apply. See https://openai.com/policies/privacy-policy/ and https://www.anthropic.com/legal/privacy
@@ -24,7 +24,7 @@ Voice
 With microphone permission, Android’s speech service processes your speech. Voice mode can send recognized words to Talk automatically and resume listening after a reply. Android’s language and speech services can receive text to identify the language or read aloud. These services may process audio or text online. You can turn off voice or revoke microphone access in Android settings.
 
 Clearing Talk data
-Emdillo keeps conversation summaries in private storage by document. Starting a new conversation clears that document’s saved summary. Conversations with ChatGPT and with Claude are kept apart. Signing out clears local tokens and summaries and attempts to revoke access with OpenAI. Removing the Claude key clears the key and the Claude summaries from this device; to stop the key itself, delete it in your Anthropic account. Your email and account identifiers can remain for future sign-ins. Browser sessions and data already sent to OpenAI or Anthropic stay under their separate controls.
+Emdillo keeps conversation summaries in private storage by document. Starting a new conversation clears that document’s saved summary. Conversations with ChatGPT and with Claude are kept apart. Signing out clears local tokens and summaries and attempts to revoke access with OpenAI. Removing the Claude key clears the key and the Claude summaries from this device; to stop the key itself, delete it in your Anthropic account. A new key from the same Anthropic account keeps the Claude summaries. A key from another account, or from one that Emdillo cannot identify, clears them. Your email and account identifiers can remain for future sign-ins. Browser sessions and data already sent to OpenAI or Anthropic stay under their separate controls.
 
 Other apps and services
 Copying puts text on the Android clipboard, where other apps may read it. Printing gives the document and its title to Android and the print service you choose. Opening a web, email or phone link passes its address to another app. These services handle what they receive under their own policies.

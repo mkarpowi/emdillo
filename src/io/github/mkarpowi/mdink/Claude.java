@@ -22,67 +22,86 @@ final class Claude extends Chat {
     /** Where the key rests: one text, or none. */
     interface Safe {
         boolean has();
+        /** Empty if nobody can ever open it again; an exception if it cannot be opened now. */
         String read() throws IOException;
+        /** After an exception, what was there before is still there. */
         void write(String s) throws IOException;
         void clear();
     }
 
     private static final String VERSION = "2026-10-21";
     private static final String BETA = "server-side-fallback-2026-07-01";  // what one model declines to answer, another of its family may take on
+    static final String REFUSED = "Claude does not accept your key any more. Enter a new one";
     private static final int LONGEST = 64000;  // tokens of an answer
     private static final Pattern FAMILY = Pattern.compile("claude-(?:[0-9]+-)*([a-z]+).*");
     private static final List<String> FIRST = java.util.Arrays.asList("opus", "sonnet", "haiku");
 
     private final Safe safe;
     private final String api;
-    private String key = "", owner = "";
+    private String key = "", owner = "", org = "";  // org: the account at Anthropic that the key belongs to, if that is known yet
     private boolean looked, refused;  // refused: Anthropic does not take this key any more
     private int tries;                // a key that was still being tried when another came, or none was wanted, is thrown away
 
     Claude(Safe safe, File dir, String api) { super("Claude", dir); this.safe = safe; this.api = api; }
 
-    /** Opened when it is needed first, not when Emdillo starts. */
+    /** Opened when it is needed first, not when Emdillo starts. What this device cannot open now it may open the next time. */
     private void look() {
         if (looked) return;
+        if (safe.has()) {
+            String s;
+            try { s = safe.read(); } catch (IOException e) { return; }
+            int i = s.indexOf('\n'), j = s.indexOf(' ');
+            if (i > 0 && i < s.length() - 1) { boolean two = j > 0 && j < i; owner = s.substring(0, two ? j : i); org = two ? s.substring(j + 1, i) : ""; key = s.substring(i + 1); }
+        }
         looked = true;
-        if (!safe.has()) return;
-        try {
-            String s = safe.read();
-            int i = s.indexOf('\n');
-            if (i > 0 && i < s.length() - 1) { owner = s.substring(0, i); key = s.substring(i + 1); }
-        } catch (IOException e) { /* this device cannot open it any more: it has to be entered again */ }
     }
 
+    private void save(String owner, String org, String key) throws IOException { safe.write(owner + (org.isEmpty() ? "" : " " + org) + "\n" + key); }
+
     @Override public synchronized boolean ready() { look(); return !key.isEmpty() && !refused; }
+    /** Is there a key on this device, also one that is of no use any more? */
+    boolean kept() { return safe.has(); }
+    synchronized boolean refused() { return refused; }
     @Override synchronized String owner() { return ready() ? owner : ""; }
-    @Override void require(String owner) throws Account.Gone { if (owner.isEmpty() || !owner.equals(owner())) throw new Account.Gone("The key changed. Ask again"); }
+    @Override synchronized void require(String owner) throws Account.Gone {
+        if (!owner.isEmpty() && owner.equals(owner())) return;
+        throw new Account.Gone(refused && (owner.isEmpty() || owner.equals(this.owner)) ? REFUSED : "The key changed. Ask again");
+    }
 
     private synchronized String key(String owner) throws Account.Gone { require(owner); return key; }
 
-    /** Tries a key, and keeps it if Anthropic takes it. False if it is not wanted any more. */
-    boolean enter(String typed) throws IOException {
+    /** Another key has been typed: from now on only that one counts, even if the one before it is still being tried. */
+    synchronized int wanted() { return ++tries; }
+
+    private synchronized boolean late(int mine) { return mine != tries; }
+
+    boolean enter(String typed) throws IOException { return enter(typed, wanted()); }
+
+    /** Tries a key, and keeps it if Anthropic takes it. mine: what wanted() said. False if it is not wanted any more. */
+    boolean enter(String typed, int mine) throws IOException {
         String k = typed.trim();
-        int mine;
-        synchronized (this) { look(); mine = ++tries; }
+        String[] from = {""};
         if (!k.matches("[\\x21-\\x7e]{20,1000}")) throw new IOException("That is not a whole key. It is one long word");
-        try { list(k); }
-        catch (Account.Failed e) { throw new IOException(e.status == 401 ? "Claude did not accept this key. Copy the whole key and try again" : plain(e)); }
-        catch (IOException e) { throw e.getMessage() != null && e.getMessage().startsWith(name) ? e : new IOException("There is no connection to Claude. Try again"); }
+        try { list(k, from); }
+        catch (Account.Failed e) { if (late(mine)) return false; throw new IOException(e.status == 401 ? "Claude did not accept this key. Copy the whole key and try again" : plain(e)); }
+        catch (IOException e) { if (late(mine)) return false; throw e.getMessage() != null && e.getMessage().startsWith(name) ? e : new IOException("There is no connection to Claude. Try again"); }
         boolean other;
-        synchronized (this) { if (mine != tries) return false; other = !k.equals(key); }
-        if (other) forget();  // what was said under another key belongs to that one
         synchronized (this) {
             if (mine != tries) return false;
-            String o = other || owner.isEmpty() ? UUID.randomUUID().toString() : owner;
-            safe.write(o + "\n" + k);
-            key = k; owner = o; refused = false;
-            return true;
+            look();
+            if (!looked) throw new IOException("This device cannot open the key that it has at the moment. Try again, or remove that key in Settings first");
+            other = !k.equals(key) && (org.isEmpty() || !org.equals(from[0]));
+            String o = other ? UUID.randomUUID().toString() : owner, g = other || !from[0].isEmpty() ? from[0] : org;
+            save(o, g, k);
+            key = k; owner = o; org = g; refused = false;
         }
+        if (other) forget("The key changed. Ask again");  // what was said under a key from another account, or from nobody knows which, belongs to that one
+        return true;
     }
 
     /** From here on the key is gone from this device. Whoever wants it to stop working altogether deletes it at Anthropic. */
     void leave() {
-        synchronized (this) { looked = true; tries++; key = owner = ""; refused = false; safe.clear(); }
+        synchronized (this) { looked = true; tries++; key = owner = org = ""; refused = false; safe.clear(); }
         stop();
         forget();
     }
@@ -110,34 +129,53 @@ final class Claude extends Chat {
     }
 
     @Override List<String[]> fetch(String owner) throws IOException {
-        try { return list(key(owner)); } catch (Account.Failed e) { no(e, owner); throw e; }
+        String[] from = {""};
+        List<String[]> l;
+        try { l = list(key(owner), from); } catch (Account.Failed e) { no(e, owner); throw e; }
+        synchronized (this) {
+            if (org.isEmpty() && !from[0].isEmpty() && owner.equals(this.owner)) {  // a key from before Emdillo asked for this
+                org = from[0];
+                try { save(owner, org, this.key); } catch (IOException e) { /* then after the next start */ }
+            }
+        }
+        return l;
     }
 
     private synchronized void no(Account.Failed e, String owner) { if (e.status == 401 && owner.equals(this.owner)) refused = true; }
 
-    /** Of each family the newest: whoever wants to choose has three or four names to choose from, not twenty. */
-    private List<String[]> list(String key) throws IOException {
-        try { return list(key, true); } catch (Account.Failed e) { if (e.status != 400) throw e; return list(key, false); }  // that part is a trial at Anthropic, and may end
+    /** Of each family the newest: whoever wants to choose has three or four names to choose from, not twenty. from: gets the account that the key belongs to. */
+    private List<String[]> list(String key, String[] from) throws IOException {
+        try { return list(key, from, true); } catch (Account.Failed e) { if (e.status != 400) throw e; return list(key, from, false); }  // that part is a trial at Anthropic, and may end
     }
 
-    private List<String[]> list(String key, boolean beta) throws IOException {
-        HttpURLConnection c = open("/v1/models?limit=100", key);
+    private static String family(Map<?, ?> m) {
+        if (m.get("line") instanceof String) return (String) m.get("line");
+        Matcher f = FAMILY.matcher((String) m.get("id"));
+        return !f.matches() ? "" : m.containsKey("line") ? (String) m.get("id") : f.group(1);  // null: it is of no family, whatever its name looks like
+    }
+
+    private static boolean retired(Map<?, ?> m) { return "retired".equals(m.get("lifecycle")); }
+
+    private List<String[]> list(String key, String[] from, boolean beta) throws IOException {
+        HttpURLConnection c = open("/v1/models?limit=" + (beta ? "1000&lifecycle%5B%5D=active&lifecycle%5B%5D=deprecated&lifecycle%5B%5D=retired" : "100"), key);  // the retired ones only to know who follows them
         if (beta) c.setRequestProperty("anthropic-beta", BETA);
         Object l;
-        try { well(c); try (InputStream i = c.getInputStream()) { l = Json.read(new String(Account.all(i), StandardCharsets.UTF_8)).get("data"); } } catch (RuntimeException e) { throw new IOException("Claude said something that Emdillo does not understand. Try again"); } finally { c.disconnect(); }
+        try { well(c); String o = c.getHeaderField("anthropic-organization-id"); if (o != null && o.matches("[\\w-]{1,100}")) from[0] = o; try (InputStream i = c.getInputStream()) { l = Json.read(new String(Account.all(i), StandardCharsets.UTF_8)).get("data"); } } catch (RuntimeException e) { throw new IOException("Claude said something that Emdillo does not understand. Try again"); } finally { c.disconnect(); }
         List<Map<?, ?>> all = new ArrayList<>();
         if (l instanceof List) for (Object o : (List<?>) l) if (o instanceof Map && ((Map<?, ?>) o).get("id") instanceof String) all.add((Map<?, ?>) o);
         Collections.sort(all, new Comparator<Map<?, ?>>() { @Override public int compare(Map<?, ?> a, Map<?, ?> b) { return String.valueOf(b.get("created_at")).compareTo(String.valueOf(a.get("created_at"))); } });
         List<String> families = new ArrayList<>();
         final List<String[]> got = new ArrayList<>();
         for (Map<?, ?> m : all) {
-            Matcher f = FAMILY.matcher((String) m.get("id"));
-            if (!f.matches() || families.contains(f.group(1))) continue;
-            families.add(f.group(1));
+            String f = family(m);
+            if (f.isEmpty() || retired(m) || families.contains(f)) continue;
+            families.add(f);
+            StringBuilder before = new StringBuilder();
+            for (Map<?, ?> x : all) if (x != m && family(x).equals(f)) before.append(before.length() > 0 ? " " : "").append(x.get("id"));
             Object can = m.get("capabilities") instanceof Map ? ((Map<?, ?>) m.get("capabilities")).get("effort") : null;
             double most = m.get("max_tokens") instanceof Double ? (Double) m.get("max_tokens") : 0;
             got.add(new String[]{(String) m.get("id"), m.get("display_name") instanceof String ? (String) m.get("display_name") : (String) m.get("id"), can(can, "low"), can(can, "high"), "" + (int) (most > 0 ? Math.min(most, LONGEST) : LONGEST / 2),
-                    m.get("allowed_fallback_models") instanceof List && !((List<?>) m.get("allowed_fallback_models")).isEmpty() ? BETA : "", f.group(1)});
+                    m.get("allowed_fallback_models") instanceof List && !((List<?>) m.get("allowed_fallback_models")).isEmpty() ? BETA : "", f, before.toString()});
         }
         Collections.sort(got, new Comparator<String[]>() { @Override public int compare(String[] a, String[] b) { return rank(a[6]) - rank(b[6]); } });
         return got;
@@ -186,7 +224,7 @@ final class Claude extends Chat {
 
     @Override String plain(Account.Failed e) {
         String t = e.code;
-        if (e.status == 401 || t.equals("authentication_error")) return "Claude does not accept your key any more. Enter a new one";
+        if (e.status == 401 || t.equals("authentication_error")) return REFUSED;
         if (e.status == 402 || t.equals("billing_error")) return "Your Anthropic account has no credit for this. You can add some on its billing page";
         if (e.status == 429 || t.equals("rate_limit_error")) return "Your Anthropic account has reached a limit. Try again in a while";
         if (e.status == 413 || t.equals("request_too_large")) return "Claude cannot take in that much text. Mark a smaller passage";
@@ -195,7 +233,10 @@ final class Claude extends Chat {
         return why.isEmpty() ? "Claude answered with " + e.status : "Claude: " + why;
     }
 
+    /** The user's own limit, or their credit, is used up. Anthropic says so as if the question had been wrong; only the words differ. */
+    private static boolean spent(Account.Failed e) { return e.status == 400 && e.getMessage() != null && (e.getMessage().contains("API usage limits") || e.getMessage().contains("credit balance is too low")); }
+
     @Override String kind(Account.Failed e) {
-        return e.status == 401 || e.code.equals("authentication_error") ? "out" : e.status == 402 || e.status == 429 || e.code.equals("billing_error") || e.code.equals("rate_limit_error") ? "limit" : "";
+        return e.status == 401 || e.code.equals("authentication_error") ? "out" : spent(e) || e.status == 402 || e.status == 429 || e.code.equals("billing_error") || e.code.equals("rate_limit_error") ? "limit" : "";
     }
 }

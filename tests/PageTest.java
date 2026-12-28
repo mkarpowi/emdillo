@@ -9,8 +9,8 @@ import java.util.*;
 /** Stands in for ChatGPT and the user's account there. */
 class FakeMind implements Talk.Mind {
     static final String NAMES = "[[\"gpt-9\",\"GPT-9\"],[\"gpt-8\",\"GPT-8 small\"]]";
-    Talk.Ear ear; boolean in, claude, key; String mail = "", with = "", passage = "", rest; int id; final List<String> told = new ArrayList<>(); final Set<String> docs = new LinkedHashSet<>();
-    static final String CLAUDES = "[[\"claude-opus-9\",\"Claude Opus 9\"],[\"claude-haiku-9\",\"Claude Haiku 9\"]]";
+    Talk.Ear ear; boolean in, claude, key, refused; String mail = "", with = "", passage = "", rest; int id; final List<String> told = new ArrayList<>(); final Set<String> docs = new LinkedHashSet<>();
+    static final String CLAUDES = "[[\"claude-opus-9\",\"Claude Opus 9\"],[\"claude-haiku-9\",\"Claude Haiku 9\",\"claude-haiku-8 claude-haiku-7\"]]";
     String names() { return claude ? CLAUDES : NAMES; }
     @Override public boolean ready() { return claude ? key : in; }
     @Override public void fresh(String doc) { told.add("fresh " + doc); }
@@ -18,7 +18,7 @@ class FakeMind implements Talk.Mind {
     void more() { String r = rest; rest = null; if (r != null) { ear.hear(id, r); ear.done(id, "", ""); } }
     @Override public void ask(Talk.Question m, Talk.Ear e) {
         ear = e; id = m.id; docs.add(m.doc); told.add("ask " + m.model + "|" + (m.careful ? "careful" : "") + (m.kept == null ? "" : " kept=" + m.kept) + " " + m.text);
-        if (!ready()) { e.done(id, claude ? "Claude does not accept your key any more. Enter a new one" : "Your sign-in has run out. Sign in again", "out"); return; }
+        if (!ready()) { e.done(id, claude ? Claude.REFUSED : "Your sign-in has run out. Sign in again", "out"); return; }
         if (!m.all && !with.equals(m.model)) { e.again(id); return; }
         with = m.model; String t = m.text, q = t.substring(t.lastIndexOf('\n') + 1); int a = t.indexOf("<passage>\n"); if (a >= 0) passage = t.substring(a + 10, t.indexOf("\n</passage>"));
         String all = q.startsWith("louder") ? "<mdink-text>\n" + passage.toUpperCase() + "\n</mdink-text>\nMade it loud." : q.startsWith("places") ? "<mdink-old>first</mdink-old><mdink-new>1st</mdink-new>\n<mdink-old>Last one.</mdink-old>\n<mdink-new>Last one.\n\nAdded.</mdink-new>\nTwo places." : q.equals("join") ? "<mdink-old>- two\n\nLast</mdink-old><mdink-new>- two\nLast</mdink-new>\nJoined." : q.equals("fail") || q.equals("limit") ? "" : "You said: " + q;
@@ -37,7 +37,7 @@ public class PageTest {
         final List<String> ev = new ArrayList<>(), asked = new ArrayList<>(); final CoreTest.Files2 disk = new CoreTest.Files2(notes);
         Core core = new Core(w.resolve("app").toFile(), disk, (n, j) -> ev.add(n + "\t" + j), Runnable::run, Runnable::run);
         final FakeMind mind = new FakeMind(); final Talk talk = new Talk(core, (n, j) -> ev.add(n + "\t" + j), mind);
-        String own = " ready privacy pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut key ", all = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account email models mind fresh make rename remove restore restoreHere search" + own;
+        String own = " ready privacy pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut key ", all = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account kept email models mind fresh make rename remove restore restoreHere search" + own;
         ProcessBuilder b = new ProcessBuilder("sh", "-c", "ulimit -v 1500000; exec stdbuf -oL mutool run \"$@\"", "sh", here.resolve("tests/run1.js").toString(), fifo.getPath(), a.length > 2 ? a[2] : "1200", a.length > 3 ? a[3] : "800", here.toString(), a[0], a.length > 4 ? a[4] : "0"); b.redirectErrorStream(true); Process p = b.start(); int bad = 0, good = 0; boolean ended = false, night = false;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
             for (String l; (l = r.readLine()) != null; ) {
@@ -63,7 +63,10 @@ public class PageTest {
                         case "docs": out = String.join(" ", mind.docs); break;
                         case "told": out = String.join("\n=====\n", mind.told); mind.told.clear(); break;
                         case "in": mind.in = true; mind.mail = x[1]; ev.add("account\t" + Json.of("in", true, "email", x[1])); core.set("talk.models", FakeMind.NAMES); ev.add("models\tnull"); break;  // as Main does
-                        case "key": mind.key = x[1].equals("1"); ev.add("account\t" + (x[1].length() > 1 ? Json.of("claude", true, "why", x[1]) : Json.of("claude", true, "in", mind.key))); if (mind.key) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } break;
+                        case "key": mind.key = x[1].equals("1") || x[1].equals("anew"); mind.refused &= !mind.key && !x[1].equals("0"); ev.add("account\t" + (mind.key || x[1].equals("0") ? Json.of("claude", true, "in", mind.key, "anew", x[1].equals("anew")) : Json.of("claude", true, "why", x[1]))); if (mind.key) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } break;
+                        case "refused": mind.key = false; mind.refused = true; if (x[1].equals("told")) ev.add("account\t" + Json.of("claude", true, "why", Claude.REFUSED)); break;
+                        case "cancel": ev.add("account\t" + Json.of("claude", true, "no", true)); break;
+                        case "lost": mind.rest = null; mind.ear.done(mind.id, "The key changed. Ask again", ""); break;
                         case "trying": ev.add("account\t" + Json.of("claude", true, "coming", true)); break;
                         case "mark": ev.add("mark\tnull"); break;
                         case "coming": case "yet": ev.add("account\t" + Json.of(x[0], true)); break;
@@ -79,7 +82,7 @@ public class PageTest {
                             if (x[1].equals("fresh")) { out = "" + talk.fresh(Integer.parseInt(x[2])); break; }
                             if (x[1].equals("hush")) { out = "=" + talk.hush(); break; }
                             if (x[1].equals("keep")) { out = "=" + talk.keep(); break; } if (x[1].equals("where")) { out = "=" + talk.where(); break; } if (x[1].equals("now")) { out = "=" + talk.text(); break; } if (x[1].equals("mind")) { mind.claude = x[2].equals("claude"); core.set("talk.mind", mind.claude ? "claude" : ""); core.set("talk.voiceNotice", ""); core.set("talk.models", mind.ready() ? mind.names() : "[]"); mind.told.add("mind " + x[2]); out = "="; break; }
-                            if (x[1].equals("models")) { if (mind.ready()) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.ready(); break; } if (x[1].equals("email")) { out = "=" + (mind.claude ? "" : mind.mail); break; }
+                            if (x[1].equals("models")) { if (mind.ready()) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.ready(); break; } if (x[1].equals("kept")) { out = "" + (mind.ready() || mind.claude && mind.refused); break; } if (x[1].equals("email")) { out = "=" + (mind.claude ? "" : mind.mail); break; }
                             Method m = null; for (Method q : Core.class.getDeclaredMethods()) if (q.getName().equals(x[1]) && q.getParameterCount() == x.length - 2) m = q;
                             Object[] v = new Object[x.length - 2]; for (int i = 0; i < v.length; i++) { Class<?> t = m.getParameterTypes()[i]; v[i] = t == int.class ? (Object) Integer.parseInt(x[i + 2]) : t == boolean.class ? (Object) Boolean.parseBoolean(x[i + 2]) : x[i + 2]; if (t == boolean.class && !x[i + 2].matches("true|false")) throw new IllegalArgumentException("not a boolean: " + x[i + 2]); }
                             Object o = m.invoke(core, v);
