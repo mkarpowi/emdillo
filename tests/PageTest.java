@@ -31,13 +31,34 @@ class FakeMind implements Talk.Mind {
 
 /** Runs a page test in mutool, with the real page and the real Core: PageTest TEST.js FOLDER-OF-NOTES [width height [start]] */
 public class PageTest {
+    static final String OWN = " ready privacy pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut key ", ALL = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account kept email models mind fresh make rename remove restore restoreHere search" + OWN;
+
+    /** What the page asks of the app: x is "call", the name, and what comes with it. The real Core answers, or a stand-in for what belongs to Android. */
+    static String call(String[] x, Core core, Talk talk, FakeMind mind, List<String> ev, List<String> asked, boolean night) throws Exception {
+        String out = "";
+        switch (x[0]) {
+            case "call":
+                if (OWN.contains(" " + x[1] + " ")) { if (x[1].equals("night")) { out = "" + night; break; } if (x[1].equals("oops")) System.out.println("OOPS error " + x[2]); if (!x[1].equals("look") && !x[1].equals("ready")) asked.add(String.join(" ", Arrays.copyOfRange(x, 1, x.length))); out = "="; break; }
+                if (x[1].equals("talk")) { out = "=" + talk.begin(Integer.parseInt(x[2]), Integer.parseInt(x[3]), Integer.parseInt(x[4])); break; }
+                if (x[1].equals("ask")) { out = "=" + talk.ask(Integer.parseInt(x[2]), x[3], x[4], x[5], x[6]); break; }
+                if (x[1].equals("fresh")) { out = "" + talk.fresh(Integer.parseInt(x[2])); break; }
+                if (x[1].equals("hush")) { out = "=" + talk.hush(); break; }
+                if (x[1].equals("keep")) { out = "=" + talk.keep(); break; } if (x[1].equals("where")) { out = "=" + talk.where(); break; } if (x[1].equals("now")) { out = "=" + talk.text(); break; } if (x[1].equals("mind")) { mind.claude = x[2].equals("claude"); core.set("talk.mind", mind.claude ? "claude" : ""); core.set("talk.voiceNotice", ""); core.set("talk.models", mind.ready() ? mind.names() : "[]"); mind.told.add("mind " + x[2]); out = "="; break; }
+                if (x[1].equals("models")) { if (mind.ready()) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.ready(); break; } if (x[1].equals("kept")) { out = "" + (mind.ready() || mind.claude && mind.refused); break; } if (x[1].equals("email")) { out = "=" + (mind.claude ? "" : mind.mail); break; }
+                Method m = null; for (Method q : Core.class.getDeclaredMethods()) if (q.getName().equals(x[1]) && q.getParameterCount() == x.length - 2) m = q;
+                Object[] v = new Object[x.length - 2]; for (int i = 0; i < v.length; i++) { Class<?> t = m.getParameterTypes()[i]; v[i] = t == int.class ? (Object) Integer.parseInt(x[i + 2]) : t == boolean.class ? (Object) Boolean.parseBoolean(x[i + 2]) : x[i + 2]; if (t == boolean.class && !x[i + 2].matches("true|false")) throw new IllegalArgumentException("not a boolean: " + x[i + 2]); }
+                Object o = m.invoke(core, v);
+                out = o == null && x[1].equals("source") ? "null" : o instanceof Boolean ? o.toString() : "=" + (o == null ? "" : o); break;
+        }
+        return out;
+    }
+
     public static void main(String[] a) throws Exception {
         Path here = Paths.get(System.getProperty("mdink")), w = Files.createTempDirectory("page"), notes = Paths.get(a[1]); File fifo = w.resolve("fifo").toFile();
         new ProcessBuilder("mkfifo", fifo.getPath()).start().waitFor();
         final List<String> ev = new ArrayList<>(), asked = new ArrayList<>(); final CoreTest.Files2 disk = new CoreTest.Files2(notes);
         Core core = new Core(w.resolve("app").toFile(), disk, (n, j) -> ev.add(n + "\t" + j), Runnable::run, Runnable::run);
         final FakeMind mind = new FakeMind(); final Talk talk = new Talk(core, (n, j) -> ev.add(n + "\t" + j), mind);
-        String own = " ready privacy pick pickFolder create go look print oops night notices tall ears listen deaf speak quiet voices more tongues copy signIn signOut key ", all = "page around recent files source edit insert tick step get set seen open save reload follow talk ask hush keep where now account kept email models mind fresh make rename remove restore restoreHere search" + own;
         ProcessBuilder b = new ProcessBuilder("sh", "-c", "ulimit -v 1500000; exec stdbuf -oL mutool run \"$@\"", "sh", here.resolve("tests/run1.js").toString(), fifo.getPath(), a.length > 2 ? a[2] : "1200", a.length > 3 ? a[3] : "800", here.toString(), a[0], a.length > 4 ? a[4] : "0"); b.redirectErrorStream(true); Process p = b.start(); int bad = 0, good = 0; boolean ended = false, night = false;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
             for (String l; (l = r.readLine()) != null; ) {
@@ -46,7 +67,7 @@ public class PageTest {
                 try {
                     switch (x[0]) {
                         case "html": out = new String(Files.readAllBytes(here.resolve("assets/page.html")), "UTF-8"); break;
-                        case "names": out = all.trim().replaceAll(" +", " "); break;
+                        case "names": out = ALL.trim().replaceAll(" +", " "); break;
                         case "events": synchronized (ev) { out = String.join("\n", ev); ev.clear(); } break;
                         case "file": out = core.id().isEmpty() ? "" : new String(Files.readAllBytes(Paths.get(core.id())), "UTF-8"); break;
                         case "fresh": { StringBuilder s = new StringBuilder(); Core c2 = core; String src = c2.source(0, -1); for (Markdown.Block k : Markdown.page(src, Markdown.Links.NONE).blocks) s.append(s.length() > 0 ? "\u0001" : "").append("<div class=\"" + k.kind + "\">" + k.html + "</div>"); out = s.toString(); break; }
@@ -75,18 +96,7 @@ public class PageTest {
                         case "night": night = x[1].equals("1"); break;
                         case "path": out = notes.resolve(x[1]).toString(); break;
                         case "asked": out = String.join(";", asked); asked.clear(); break;
-                        case "call":
-                            if (own.contains(" " + x[1] + " ")) { if (x[1].equals("night")) { out = "" + night; break; } if (x[1].equals("oops")) System.out.println("OOPS error " + x[2]); if (!x[1].equals("look") && !x[1].equals("ready")) asked.add(String.join(" ", Arrays.copyOfRange(x, 1, x.length))); out = "="; break; }
-                            if (x[1].equals("talk")) { out = "=" + talk.begin(Integer.parseInt(x[2]), Integer.parseInt(x[3]), Integer.parseInt(x[4])); break; }
-                            if (x[1].equals("ask")) { out = "=" + talk.ask(Integer.parseInt(x[2]), x[3], x[4], x[5], x[6]); break; }
-                            if (x[1].equals("fresh")) { out = "" + talk.fresh(Integer.parseInt(x[2])); break; }
-                            if (x[1].equals("hush")) { out = "=" + talk.hush(); break; }
-                            if (x[1].equals("keep")) { out = "=" + talk.keep(); break; } if (x[1].equals("where")) { out = "=" + talk.where(); break; } if (x[1].equals("now")) { out = "=" + talk.text(); break; } if (x[1].equals("mind")) { mind.claude = x[2].equals("claude"); core.set("talk.mind", mind.claude ? "claude" : ""); core.set("talk.voiceNotice", ""); core.set("talk.models", mind.ready() ? mind.names() : "[]"); mind.told.add("mind " + x[2]); out = "="; break; }
-                            if (x[1].equals("models")) { if (mind.ready()) { core.set("talk.models", mind.names()); ev.add("models\tnull"); } out = "="; break; } if (x[1].equals("account")) { out = "" + mind.ready(); break; } if (x[1].equals("kept")) { out = "" + (mind.ready() || mind.claude && mind.refused); break; } if (x[1].equals("email")) { out = "=" + (mind.claude ? "" : mind.mail); break; }
-                            Method m = null; for (Method q : Core.class.getDeclaredMethods()) if (q.getName().equals(x[1]) && q.getParameterCount() == x.length - 2) m = q;
-                            Object[] v = new Object[x.length - 2]; for (int i = 0; i < v.length; i++) { Class<?> t = m.getParameterTypes()[i]; v[i] = t == int.class ? (Object) Integer.parseInt(x[i + 2]) : t == boolean.class ? (Object) Boolean.parseBoolean(x[i + 2]) : x[i + 2]; if (t == boolean.class && !x[i + 2].matches("true|false")) throw new IllegalArgumentException("not a boolean: " + x[i + 2]); }
-                            Object o = m.invoke(core, v);
-                            out = o == null && x[1].equals("source") ? "null" : o instanceof Boolean ? o.toString() : "=" + (o == null ? "" : o); break;
+                        case "call": out = call(x, core, talk, mind, ev, asked, night); break;
                     }
                 } catch (Exception e) { out = "!!" + (e.getCause() == null ? e : e.getCause()); }
                 Files.write(Paths.get(fifo + ".txt"), out.getBytes("UTF-8")); try (FileOutputStream f = new FileOutputStream(fifo)) { f.write('x'); }

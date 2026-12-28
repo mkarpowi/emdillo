@@ -65,8 +65,9 @@ In the full APK, Ctrl+K opens Talk, Ctrl+Enter keeps a revision and Ctrl+M toggl
     tests/run.sh OUT [list-of-markdown-files]                   # the core, on a JDK
     tests/play.sh OUT                                          # offline assets after tests/run.sh
     tests/page.sh OUT t_read.js                                 # the page, in mutool; also t_files.js, t_panel.js, t_diagram.js, t_write.js, t_talk.js, t_claude.js, t_fix.js, t_again.js, t_again2.js, t_random.js, t_real.js
+    CHROME=/path/to/chrome-headless-shell tests/look.sh OUT     # the page in a real browser, at five widths, after tests/run.sh
 
-Use Bash, a JDK, AAPT2, zipalign, D8, apksigner, zip and unzip. Set `D8` and `APKSIGNER` to the corresponding JARs outside Termux. Play builds also use Python 3 and a digest-checked Google bundletool 1.18.3. Set `BUNDLETOOL` to the local JAR or allow the script to fetch it. Run the page tests with MuPDF’s `mutool` and an absolute output directory.
+Use Bash, a JDK, AAPT2, zipalign, D8, apksigner, zip and unzip. Set `D8` and `APKSIGNER` to the corresponding JARs outside Termux. Play builds also use Python 3 and a digest-checked Google bundletool 1.18.3. Set `BUNDLETOOL` to the local JAR or allow the script to fetch it. Run the page tests with MuPDF’s `mutool` and an absolute output directory. They use a small stand-in for a browser, which is quick but knows nothing of styles or sizes. `tests/look.sh` opens the same page in Chrome and checks that nothing is cut off, covered or off the screen, and that an edit reaches the file. [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) has a `chrome-headless-shell`.
 
 `src/` contains the editor and Android layer. The selected `variants/` directory supplies the native integration and privacy notice. The Play build compiles a limited set of Java files and stages the offline page in a temporary directory. It checks the signed bundle, universal APK, manifest, bytecode and packaged assets before replacing any outputs.
 
